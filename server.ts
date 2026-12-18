@@ -1,0 +1,330 @@
+import 'dotenv/config';
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { createServer as createViteServer } from 'vite';
+import worker from './src/worker/index.ts';
+import { rebuildCatalogSnapshot } from './src/worker/catalogCache.ts';
+import type {
+  D1Database,
+  D1ExecResult,
+  D1PreparedStatement,
+  Env,
+  ExecutionContext,
+  KVNamespace,
+  R2Bucket,
+  R2ObjectBody,
+} from './src/worker/types.ts';
+
+/**
+ * AI Studio Live-Preview Host Adapter ONLY.
+ *
+ * NOTE: This file is NOT used in Cloudflare Workers production deployment.
+ * It provides local SQLite (node:sqlite), in-memory KV, and filesystem R2 adapters
+ * solely so the Vite live preview can invoke `src/worker/index.ts` inside this container.
+ * For genuine Cloudflare runtime parity (local D1, KV, R2), run:
+ *   npm run db:migrate:local && npm run db:seed:local && npm run dev:wrangler
+ */
+
+const DATA_DIR = path.resolve(process.cwd(), '.local');
+const DB_FILE = path.join(DATA_DIR, 'store.sqlite');
+const R2_DIR = path.join(DATA_DIR, 'r2');
+const R2_META_FILE = path.join(R2_DIR, '_meta.json');
+
+fs.mkdirSync(R2_DIR, { recursive: true });
+
+const sqlite = new DatabaseSync(DB_FILE);
+sqlite.exec('PRAGMA foreign_keys = ON;');
+sqlite.exec('PRAGMA journal_mode = WAL;');
+
+// Apply migrations/0001_initial.sql (the sole schema mechanism)
+const migrationSql = fs.readFileSync(
+  path.resolve(process.cwd(), 'migrations', '0001_initial.sql'),
+  'utf-8'
+);
+sqlite.exec(migrationSql);
+
+// Idempotently seed only when catalog is empty
+const existingBrands = sqlite.prepare('SELECT COUNT(*) AS cnt FROM brands').get() as { cnt: number };
+if (existingBrands.cnt === 0) {
+  const seedSql = fs.readFileSync(path.resolve(process.cwd(), 'seed.sql'), 'utf-8');
+  sqlite.exec(seedSql);
+}
+
+function normalizeSqlParams(values: unknown[]): SQLInputValue[] {
+  return values.map((v) => {
+    if (v === undefined || v === null) return null;
+    if (typeof v === 'boolean') return v ? 1 : 0;
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'bigint') return v;
+    if (v instanceof Uint8Array) return v;
+    return JSON.stringify(v);
+  });
+}
+
+function isReadQuery(query: string): boolean {
+  const trimmed = query.trim().toUpperCase();
+  return trimmed.startsWith('SELECT') || trimmed.startsWith('WITH') || trimmed.startsWith('PRAGMA');
+}
+
+function createPreparedStatement(query: string, initialParams: unknown[] = []): D1PreparedStatement {
+  const params = [...initialParams];
+  const stmtApi: D1PreparedStatement = {
+    bind(...values: unknown[]) {
+      return createPreparedStatement(query, values);
+    },
+    async first<T = Record<string, unknown>>(columnName?: string): Promise<T | null> {
+      const prepared = sqlite.prepare(query);
+      const row = prepared.get(...normalizeSqlParams(params)) as Record<string, unknown> | undefined;
+      if (!row) return null;
+      if (columnName) return (row[columnName] as T) ?? null;
+      return row as T;
+    },
+    async all<T = Record<string, unknown>>(): Promise<D1ExecResult<T>> {
+      const prepared = sqlite.prepare(query);
+      const results = prepared.all(...normalizeSqlParams(params)) as T[];
+      return { results, success: true, meta: { changes: 0 } };
+    },
+    async run<T = Record<string, unknown>>(): Promise<D1ExecResult<T>> {
+      const prepared = sqlite.prepare(query);
+      const info = prepared.run(...normalizeSqlParams(params));
+      return {
+        results: [],
+        success: true,
+        meta: {
+          changes: Number(info.changes ?? 0),
+          last_row_id: Number(info.lastInsertRowid ?? 0),
+        },
+      };
+    },
+    // Internal metadata used only by local batch adapter
+    ...({ __query: query } as object),
+  };
+  return stmtApi;
+}
+
+const d1Adapter: D1Database = {
+  prepare(query: string) {
+    return createPreparedStatement(query);
+  },
+  async batch<T = Record<string, unknown>>(statements: D1PreparedStatement[]): Promise<D1ExecResult<T>[]> {
+    const out: D1ExecResult<T>[] = [];
+    sqlite.exec('BEGIN IMMEDIATE;');
+    try {
+      for (const s of statements) {
+        const rawQuery = (s as unknown as { __query?: string }).__query || '';
+        if (isReadQuery(rawQuery)) {
+          out.push(await s.all<T>());
+        } else {
+          out.push(await s.run<T>());
+        }
+      }
+      sqlite.exec('COMMIT;');
+      return out;
+    } catch (err) {
+      sqlite.exec('ROLLBACK;');
+      throw err;
+    }
+  },
+};
+
+// Local KV preview adapter
+const kvStore = new Map<string, { value: string; expiresAt: number | null }>();
+const kvAdapter: KVNamespace = {
+  async get(key: string, type?: 'text' | 'json') {
+    const entry = kvStore.get(key);
+    if (!entry) return null;
+    if (entry.expiresAt && Date.now() > entry.expiresAt) {
+      kvStore.delete(key);
+      return null;
+    }
+    if (type === 'json') {
+      return JSON.parse(entry.value);
+    }
+    return entry.value;
+  },
+  async put(key: string, value: string, options?: { expirationTtl?: number }) {
+    const expiresAt = options?.expirationTtl ? Date.now() + options.expirationTtl * 1000 : null;
+    kvStore.set(key, { value, expiresAt });
+  },
+  async delete(key: string) {
+    kvStore.delete(key);
+  },
+};
+
+// Local filesystem R2 preview adapter (strictly safe path joining)
+type LocalR2Meta = Record<string, { contentType?: string; size: number }>;
+function loadR2Meta(): LocalR2Meta {
+  try {
+    return JSON.parse(fs.readFileSync(R2_META_FILE, 'utf-8')) as LocalR2Meta;
+  } catch {
+    return {};
+  }
+}
+function saveR2Meta(meta: LocalR2Meta) {
+  fs.writeFileSync(R2_META_FILE, JSON.stringify(meta, null, 2));
+}
+function resolveSafeR2Path(key: string): string {
+  const safeName = key.replace(/[^a-zA-Z0-9._/-]/g, '_');
+  const full = path.resolve(R2_DIR, safeName);
+  if (!full.startsWith(R2_DIR + path.sep)) {
+    throw new Error('Invalid storage object key.');
+  }
+  return full;
+}
+
+const r2Adapter: R2Bucket = {
+  async put(key: string, value: ArrayBuffer | Uint8Array | string, options?: { httpMetadata?: { contentType?: string } }) {
+    const filePath = resolveSafeR2Path(key);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const buf =
+      typeof value === 'string'
+        ? Buffer.from(value, 'utf-8')
+        : value instanceof Uint8Array
+          ? Buffer.from(value)
+          : Buffer.from(new Uint8Array(value));
+    fs.writeFileSync(filePath, buf);
+    const meta = loadR2Meta();
+    meta[key] = { contentType: options?.httpMetadata?.contentType, size: buf.byteLength };
+    saveR2Meta(meta);
+  },
+  async get(key: string): Promise<R2ObjectBody | null> {
+    let filePath: string;
+    try {
+      filePath = resolveSafeR2Path(key);
+    } catch {
+      return null;
+    }
+    if (!fs.existsSync(filePath)) return null;
+    const buf = fs.readFileSync(filePath);
+    const meta = loadR2Meta()[key];
+    const bytes = new Uint8Array(buf.byteLength);
+    bytes.set(buf);
+    return {
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(bytes);
+          controller.close();
+        },
+      }),
+      size: bytes.byteLength,
+      httpMetadata: meta?.contentType ? { contentType: meta.contentType } : undefined,
+      async arrayBuffer() {
+        return bytes.buffer.slice(0);
+      },
+    };
+  },
+  async delete(key: string) {
+    try {
+      const filePath = resolveSafeR2Path(key);
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      const meta = loadR2Meta();
+      delete meta[key];
+      saveR2Meta(meta);
+    } catch {
+      // Ignore invalid keys
+    }
+  },
+};
+
+const env: Env = {
+  DB: d1Adapter,
+  CATALOG_CACHE: kvAdapter,
+  MEDIA_BUCKET: r2Adapter,
+  GROQ_KEYS: process.env.GROQ_KEYS,
+  BOOTSTRAP_SECRET: process.env.BOOTSTRAP_SECRET,
+  SESSION_JWT_SECRET: process.env.SESSION_JWT_SECRET,
+  ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS,
+  APP_URL: process.env.APP_URL,
+  PAYMOB_API_KEY: process.env.PAYMOB_API_KEY,
+  PAYMOB_HMAC_SECRET: process.env.PAYMOB_HMAC_SECRET,
+};
+
+async function startServer() {
+  // Warm KV catalog snapshot on boot so AI assistant never reads D1
+  await rebuildCatalogSnapshot(env.DB, env.CATALOG_CACHE);
+
+  const app = express();
+  app.set('trust proxy', true);
+
+  // Forward all /api/* requests directly to the Cloudflare Worker handler
+  app.all('/api/*', async (req, res) => {
+    try {
+      const protocol = req.headers['x-forwarded-proto']?.toString().split(',')[0] || req.protocol || 'http';
+      const host = req.headers['x-forwarded-host']?.toString().split(',')[0] || req.headers.host || 'localhost:3000';
+      const fullUrl = `${protocol}://${host}${req.originalUrl}`;
+
+      const headers = new Headers();
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (value === undefined) continue;
+        if (Array.isArray(value)) {
+          for (const v of value) headers.append(key, v);
+        } else {
+          headers.set(key, value);
+        }
+      }
+
+      let bodyBuffer: Buffer | undefined;
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) {
+          chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+        }
+        bodyBuffer = Buffer.concat(chunks);
+      }
+
+      const webReq = new Request(fullUrl, {
+        method: req.method,
+        headers,
+        body: bodyBuffer && bodyBuffer.length > 0 ? new Uint8Array(bodyBuffer) : undefined,
+      });
+
+      const ctx: ExecutionContext = {
+        waitUntil(promise: Promise<unknown>) {
+          promise.catch((err) => console.error('Background task error:', err));
+        },
+      };
+
+      const webRes = await worker.fetch(webReq, env, ctx);
+      res.status(webRes.status);
+
+      webRes.headers.forEach((value, key) => {
+        if (key.toLowerCase() === 'set-cookie') {
+          res.append('Set-Cookie', value);
+        } else {
+          res.setHeader(key, value);
+        }
+      });
+
+      const outBuf = Buffer.from(await webRes.arrayBuffer());
+      res.end(outBuf);
+    } catch (err) {
+      console.error('Preview host adapter error:', err);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  if (process.env.NODE_ENV === 'production') {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  const PORT = Number(process.env.PORT || 3000);
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`EISSA ALY optical store (preview adapter) running at http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start preview server:', err);
+  process.exit(1);
+});

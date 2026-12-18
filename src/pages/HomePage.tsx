@@ -1,0 +1,440 @@
+import { useEffect, useState } from 'react';
+import { ArrowLeft, ArrowRight, ShieldCheck, Glasses, Truck, CheckCircle2 } from 'lucide-react';
+import { BrandMarquee } from '../components/BrandMarquee';
+import { ProductCard } from '../components/ProductCard';
+import { SafeImage } from '../components/SafeImage';
+import { useStore } from '../context/StoreContext';
+import { STUDIO_IMAGES } from '../i18n/dictionary';
+import { api } from '../services/api';
+import type { Product } from '../types/store';
+
+type FeaturedTab = 'new' | 'best' | 'trending' | 'optical' | 'contacts';
+
+const CAT_IMAGE_MAP: Record<string, string> = {
+  'men-sun': STUDIO_IMAGES.hero,
+  'women-sun': STUDIO_IMAGES.sunglasses,
+  'unisex-sun': STUDIO_IMAGES.craftsmanship,
+  optical: STUDIO_IMAGES.optical,
+  contacts: STUDIO_IMAGES.contacts,
+  rx: STUDIO_IMAGES.rxLenses,
+};
+
+export function HomePage() {
+  const { locale, dir, t, navigate, brands, toast } = useStore();
+  const Arrow = dir === 'rtl' ? ArrowLeft : ArrowRight;
+
+  const [houseProducts, setHouseProducts] = useState<Product[]>([]);
+  const [featuredProducts, setFeaturedProducts] = useState<Product[]>([]);
+  const [activeTab, setActiveTab] = useState<FeaturedTab>('new');
+  const [loadingHouse, setLoadingHouse] = useState(true);
+  const [loadingTab, setLoadingTab] = useState(true);
+  const [email, setEmail] = useState('');
+  const [subscribing, setSubscribing] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    setLoadingHouse(true);
+    api
+      .getProducts({ brand: 'eissa-aly', limit: 6 })
+      .then((res) => {
+        if (alive) setHouseProducts(res.products);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setLoadingHouse(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    setLoadingTab(true);
+    const params =
+      activeTab === 'new'
+        ? { new: true, limit: 6 }
+        : activeTab === 'best'
+        ? { bestseller: true, limit: 6 }
+        : activeTab === 'trending'
+        ? { type: 'sunglasses', sort: 'popular', limit: 6 }
+        : activeTab === 'optical'
+        ? { type: 'optical_frame', sort: 'popular', limit: 6 }
+        : { type: 'contact_lens', sort: 'popular', limit: 6 };
+
+    api
+      .getProducts(params)
+      .then((res) => {
+        if (alive) setFeaturedProducts(res.products);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setLoadingTab(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [activeTab]);
+
+  const intlBrands = brands.filter((b) => b.brand_type === 'international' && b.is_active).slice(0, 8);
+
+  const handleSubscribe = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.trim()) return;
+    setSubscribing(true);
+    try {
+      await api.subscribeNewsletter(email.trim(), locale);
+      setEmail('');
+      toast(t.home.newsletterSuccess, 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Subscription failed', 'error');
+    } finally {
+      setSubscribing(false);
+    }
+  };
+
+  const tabs: Array<{ id: FeaturedTab; label: string }> = [
+    { id: 'new', label: t.home.tabNew },
+    { id: 'best', label: t.home.tabBest },
+    { id: 'trending', label: t.home.tabTrending },
+    { id: 'optical', label: t.home.tabOptical },
+    { id: 'contacts', label: t.home.tabContacts },
+  ];
+
+  const trustIcons = [ShieldCheck, Glasses, CheckCircle2, Truck];
+
+  return (
+    <div className="w-full">
+      {/* 1. Editorial Hero Campaign */}
+      <section className="relative overflow-hidden bg-[#141412] text-[#F7F5F2]">
+        <div className="relative min-h-[540px] lg:min-h-[650px] w-full">
+          <SafeImage
+            src={STUDIO_IMAGES.hero}
+            alt="Eissa Aly signature acetate sunglasses"
+            loading="eager"
+            className="absolute inset-0 h-full w-full object-cover object-center"
+          />
+          <div
+            className="absolute inset-0"
+            style={{
+              background:
+                dir === 'rtl'
+                  ? 'linear-gradient(270deg, rgba(20,20,18,0.82) 0%, rgba(20,20,18,0.45) 55%, rgba(20,20,18,0.18) 100%)'
+                  : 'linear-gradient(90deg, rgba(20,20,18,0.82) 0%, rgba(20,20,18,0.45) 55%, rgba(20,20,18,0.18) 100%)',
+            }}
+          />
+
+          <div className="relative z-10 mx-auto flex min-h-[540px] lg:min-h-[650px] max-w-[1380px] flex-col justify-end px-4 pb-16 pt-28 sm:px-6 lg:justify-center lg:px-8 lg:pb-20">
+            <div className="max-w-xl">
+              <p className="text-xs font-medium tracking-[0.22em] text-[#D4C39F] uppercase">
+                {t.hero.kicker}
+              </p>
+              <h1
+                className="font-display mt-4 font-medium leading-[1.06] text-[#FFFFFF]"
+                style={{ fontSize: 'clamp(2.5rem, 5vw, 4.25rem)', textWrap: 'balance' }}
+              >
+                {t.hero.headline}
+              </h1>
+              <p className="mt-5 max-w-md text-sm sm:text-base leading-relaxed text-[#E7E1D8]">
+                {t.hero.subhead}
+              </p>
+              <div className="mt-8 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => navigate('/sunglasses')}
+                  className="inline-flex items-center gap-2 rounded-md bg-[#F7F5F2] px-6 py-3 text-sm font-medium text-[#141412] transition-colors hover:bg-[#FFFFFF] whitespace-nowrap"
+                >
+                  <span>{t.hero.ctaPrimary}</span>
+                  <Arrow className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('/optical-frames')}
+                  className="inline-flex items-center gap-2 rounded-md border border-[#F7F5F2]/50 bg-[#141412]/30 px-6 py-3 text-sm font-medium text-[#FFFFFF] backdrop-blur-sm transition-colors hover:border-[#F7F5F2] hover:bg-[#141412]/60 whitespace-nowrap"
+                >
+                  <span>{t.hero.ctaSecondary}</span>
+                </button>
+              </div>
+              <p className="mt-6 text-[11px] tracking-[0.22em] text-[#C7BFAE]">
+                {t.brand.descriptor}
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 2. Mandatory Infinite Brand Marquee (EISSA ALY ALWAYS FIRST) */}
+      <BrandMarquee />
+
+      {/* 3. Shop EISSA ALY Private-Label Collection */}
+      <section className="mx-auto max-w-[1380px] px-4 py-16 sm:px-6 sm:py-20 lg:px-8">
+        <div className="flex flex-col items-start justify-between gap-4 border-b border-[#E2DDD5] pb-6 sm:flex-row sm:items-end">
+          <div className="max-w-xl">
+            <p className="text-xs font-semibold tracking-[0.18em] text-[#8D7242] uppercase">
+              {t.home.houseEyebrow}
+            </p>
+            <h2 className="font-display mt-2 text-3xl sm:text-4xl font-medium text-[#141412]">
+              {t.home.houseTitle}
+            </h2>
+            <p className="mt-2 text-sm text-[#5E5952] leading-relaxed">{t.home.houseDesc}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate('/brands/eissa-aly')}
+            className="inline-flex items-center gap-2 text-sm font-medium text-[#141412] border-b border-[#141412] pb-0.5 transition-opacity hover:opacity-70 whitespace-nowrap shrink-0"
+          >
+            <span>{t.home.viewAllHouse}</span>
+            <Arrow className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="mt-10 grid grid-cols-1 gap-x-6 gap-y-10 sm:grid-cols-2 lg:grid-cols-3">
+          {loadingHouse
+            ? Array.from({ length: 3 }).map((_, i) => (
+                <div key={i} className="animate-pulse">
+                  <div className="aspect-[4/3] rounded-lg bg-[#E9E4DC]" />
+                  <div className="mt-3 h-3 w-20 rounded bg-[#E9E4DC]" />
+                  <div className="mt-2 h-4 w-48 rounded bg-[#E9E4DC]" />
+                </div>
+              ))
+            : houseProducts.map((p) => <ProductCard key={p.id} product={p} />)}
+        </div>
+      </section>
+
+      {/* 4. Curated International Brands Directory */}
+      <section className="border-y border-[#E2DDD5] bg-[#FFFFFF]">
+        <div className="mx-auto max-w-[1380px] px-4 py-16 sm:px-6 sm:py-20 lg:px-8">
+          <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-end">
+            <div className="max-w-xl">
+              <p className="text-xs font-semibold tracking-[0.18em] text-[#5E5952] uppercase">
+                {t.home.intlEyebrow}
+              </p>
+              <h2 className="font-display mt-2 text-3xl sm:text-4xl font-medium text-[#141412]">
+                {t.home.intlTitle}
+              </h2>
+              <p className="mt-2 text-sm text-[#5E5952] leading-relaxed">{t.home.intlDesc}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/brands')}
+              className="inline-flex items-center gap-2 text-sm font-medium text-[#141412] border-b border-[#141412] pb-0.5 hover:opacity-70 whitespace-nowrap shrink-0"
+            >
+              <span>{t.home.viewAllBrands}</span>
+              <Arrow className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="mt-10 grid grid-cols-2 gap-4 sm:grid-cols-4">
+            {intlBrands.map((brand) => (
+              <button
+                key={brand.id}
+                type="button"
+                onClick={() => navigate(`/brands/${brand.slug}`)}
+                className="group flex flex-col items-start justify-between rounded-lg border border-[#E2DDD5] bg-[#F7F5F2] p-6 text-start transition-colors hover:border-[#8D7242] hover:bg-[#FFFFFF]"
+              >
+                <span className="text-sm sm:text-base font-medium tracking-[0.18em] text-[#141412]">
+                  {brand.name_en}
+                </span>
+                <div className="mt-4 flex w-full items-center justify-between text-xs text-[#5E5952]">
+                  <span>{locale === 'ar' ? brand.name_ar : t.brand.internationalLabel}</span>
+                  <Arrow className="h-3.5 w-3.5 opacity-60 transition-transform group-hover:translate-x-0.5" />
+                </div>
+              </button>
+            ))}
+          </div>
+          <p className="mt-6 text-xs text-[#7D766D]">{t.home.intlNote}</p>
+        </div>
+      </section>
+
+      {/* 5. Shop by Category */}
+      <section className="mx-auto max-w-[1380px] px-4 py-16 sm:px-6 sm:py-20 lg:px-8">
+        <h2 className="font-display text-3xl sm:text-4xl font-medium text-[#141412]">
+          {t.home.shopByCategory}
+        </h2>
+        <div className="mt-8 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+          {t.home.catCards.map((cat) => (
+            <button
+              key={cat.key}
+              type="button"
+              onClick={() => navigate(cat.href)}
+              className="group flex flex-col overflow-hidden rounded-lg bg-[#FFFFFF] text-start border border-[#E2DDD5] transition-colors hover:border-[#8D7242]"
+            >
+              <div className="aspect-[4/3] w-full overflow-hidden bg-[#EFECE6]">
+                <SafeImage
+                  src={CAT_IMAGE_MAP[cat.key]}
+                  alt={cat.title}
+                  className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
+                />
+              </div>
+              <div className="flex flex-1 flex-col p-5">
+                <h3 className="font-display text-2xl font-medium text-[#141412]">{cat.title}</h3>
+                <p className="mt-1.5 text-sm text-[#5E5952]">{cat.desc}</p>
+                <span className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold tracking-wider text-[#8D7242] uppercase">
+                  <span>{locale === 'ar' ? 'استكشف' : 'Explore'}</span>
+                  <Arrow className="h-3.5 w-3.5" />
+                </span>
+              </div>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* 6. Featured Collections Tabs */}
+      <section className="mx-auto max-w-[1380px] px-4 pb-16 sm:px-6 sm:pb-20 lg:px-8">
+        <div className="flex flex-col items-start justify-between gap-4 border-b border-[#E2DDD5] pb-5 lg:flex-row lg:items-center">
+          <h2 className="font-display text-3xl sm:text-4xl font-medium text-[#141412]">
+            {t.home.featuredCollections}
+          </h2>
+          <div className="flex max-w-full items-center gap-1 overflow-x-auto rounded-lg bg-[#EFECE6] p-1">
+            {tabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`whitespace-nowrap shrink-0 rounded-md px-3.5 py-2 text-xs font-medium transition-colors ${
+                  activeTab === tab.id
+                    ? 'bg-[#FFFFFF] text-[#141412] shadow-sm'
+                    : 'text-[#5E5952] hover:text-[#141412]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="mt-10 grid grid-cols-1 gap-x-6 gap-y-10 sm:grid-cols-2 lg:grid-cols-3">
+          {loadingTab
+            ? Array.from({ length: 3 }).map((_, i) => (
+                <div key={i} className="animate-pulse">
+                  <div className="aspect-[4/3] rounded-lg bg-[#E9E4DC]" />
+                  <div className="mt-3 h-3 w-20 rounded bg-[#E9E4DC]" />
+                  <div className="mt-2 h-4 w-48 rounded bg-[#E9E4DC]" />
+                </div>
+              ))
+            : featuredProducts.map((p) => <ProductCard key={p.id} product={p} />)}
+        </div>
+      </section>
+
+      {/* 7. Promotional Banner — Prescription Lens Configuration */}
+      <section className="mx-auto max-w-[1380px] px-4 pb-16 sm:px-6 sm:pb-20 lg:px-8">
+        <div className="grid grid-cols-1 items-stretch overflow-hidden rounded-xl bg-[#141412] text-[#F7F5F2] lg:grid-cols-2">
+          <div className="flex flex-col justify-center p-8 sm:p-12 lg:p-16">
+            <p className="text-xs font-medium tracking-[0.2em] text-[#D4C39F] uppercase">
+              {t.home.promoEyebrow}
+            </p>
+            <h2
+              className="font-display mt-3 text-3xl sm:text-4xl font-medium leading-tight text-[#FFFFFF]"
+              style={{ textWrap: 'balance' }}
+            >
+              {t.home.promoTitle}
+            </h2>
+            <p className="mt-4 max-w-md text-sm leading-relaxed text-[#C7BFAE]">
+              {t.home.promoDesc}
+            </p>
+            <div className="mt-8">
+              <button
+                type="button"
+                onClick={() => navigate('/optical-frames')}
+                className="inline-flex items-center gap-2 rounded-md bg-[#F7F5F2] px-6 py-3 text-sm font-medium text-[#141412] hover:bg-[#FFFFFF]"
+              >
+                <span>{t.home.promoCta}</span>
+                <Arrow className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+          <div className="min-h-[300px] lg:min-h-full">
+            <SafeImage
+              src={STUDIO_IMAGES.rxLenses}
+              alt={t.home.promoTitle}
+              className="h-full w-full object-cover"
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* 8. Brand Story */}
+      <section className="border-y border-[#E2DDD5] bg-[#EFECE6]">
+        <div className="mx-auto grid max-w-[1380px] grid-cols-1 items-stretch gap-0 lg:grid-cols-2">
+          <div className="min-h-[340px] lg:min-h-[500px]">
+            <SafeImage
+              src={STUDIO_IMAGES.craftsmanship}
+              alt="Eissa Aly eyewear design atelier"
+              className="h-full w-full object-cover"
+            />
+          </div>
+          <div className="flex flex-col justify-center px-6 py-14 sm:px-12 lg:px-16">
+            <p className="text-xs font-semibold tracking-[0.18em] text-[#8D7242] uppercase">
+              {t.home.storyEyebrow}
+            </p>
+            <h2
+              className="font-display mt-3 text-3xl sm:text-4xl font-medium leading-tight text-[#141412]"
+              style={{ textWrap: 'balance' }}
+            >
+              {t.home.storyTitle}
+            </h2>
+            <p className="mt-5 text-sm sm:text-[15px] leading-relaxed text-[#4A4640]">
+              {t.home.storyBody1}
+            </p>
+            <p className="mt-4 text-sm sm:text-[15px] leading-relaxed text-[#4A4640]">
+              {t.home.storyBody2}
+            </p>
+            <div className="mt-8">
+              <button
+                type="button"
+                onClick={() => navigate('/about')}
+                className="inline-flex items-center gap-2 border-b border-[#141412] pb-0.5 text-sm font-medium text-[#141412] hover:opacity-70"
+              >
+                <span>{t.home.storyCta}</span>
+                <Arrow className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 9. Trust Section */}
+      <section className="mx-auto max-w-[1380px] px-4 py-16 sm:px-6 lg:px-8">
+        <div className="grid grid-cols-1 gap-8 sm:grid-cols-2 lg:grid-cols-4">
+          {t.home.trustItems.map((item, idx) => {
+            const Icon = trustIcons[idx] || ShieldCheck;
+            return (
+              <div key={item.title} className="border-t border-[#E2DDD5] pt-5">
+                <Icon className="h-5 w-5 text-[#8D7242] stroke-[1.5]" />
+                <h3 className="mt-3 text-sm font-semibold text-[#141412]">{item.title}</h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#5E5952]">{item.desc}</p>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 10. Newsletter */}
+      <section className="border-t border-[#E2DDD5] bg-[#FFFFFF]">
+        <div className="mx-auto max-w-2xl px-4 py-16 text-center sm:px-6">
+          <h2 className="font-display text-3xl sm:text-4xl font-medium text-[#141412]">
+            {t.home.newsletterTitle}
+          </h2>
+          <p className="mt-2.5 text-sm text-[#5E5952]">{t.home.newsletterDesc}</p>
+          <form onSubmit={handleSubscribe} className="mt-7 flex flex-col gap-3 sm:flex-row">
+            <input
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder={t.home.newsletterPlaceholder}
+              className="flex-1 rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-4 py-3 text-sm text-[#141412] focus:border-[#8D7242] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={subscribing}
+              className="rounded-md bg-[#141412] px-7 py-3 text-sm font-medium text-[#FFFFFF] transition-colors hover:bg-[#2A2925] disabled:opacity-50 whitespace-nowrap"
+            >
+              {t.home.newsletterBtn}
+            </button>
+          </form>
+        </div>
+      </section>
+    </div>
+  );
+}

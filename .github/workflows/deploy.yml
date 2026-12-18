@@ -1,0 +1,53 @@
+name: Deploy Eissa Aly Optical Store
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+# IMPORTANT: Use ONLY GitHub Actions for deployments.
+# Do NOT enable Cloudflare Workers Git integration on the same repo to prevent duplicate deploys.
+
+jobs:
+  verify-and-deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies (prefer lockfile)
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: TypeScript type check
+        run: npm run lint
+
+      - name: Run automated test suite
+        run: npm test
+
+      - name: Build production SPA bundle
+        run: npm run build
+
+      - name: Verify Wrangler bundle (dry run)
+        run: npx wrangler deploy --dry-run
+
+      - name: Deploy to Cloudflare Workers
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

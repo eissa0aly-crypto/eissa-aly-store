@@ -1,0 +1,6 @@
+{
+  "name": "EISSA ALY — Bilingual Optical Store",
+  "description": "Premium bilingual Arabic/English optical e-commerce platform for Eissa Aly private-label eyewear and curated international brands, built for Cloudflare Workers, D1, KV, and Groq.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

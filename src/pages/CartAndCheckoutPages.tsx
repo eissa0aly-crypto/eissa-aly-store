@@ -1,0 +1,728 @@
+import { useEffect, useMemo, useState } from 'react';
+import { AlertCircle, CheckCircle2, Minus, Plus, Printer, Trash2 } from 'lucide-react';
+import { SafeImage } from '../components/SafeImage';
+import { useStore } from '../context/StoreContext';
+import { api } from '../services/api';
+import type { OrderSummary, ShippingOption } from '../types/store';
+import { formatEGP } from '../utils/money';
+
+const COUNTRY_NAMES: Record<string, { en: string; ar: string }> = {
+  EG: { en: 'Egypt', ar: 'مصر' },
+  AE: { en: 'United Arab Emirates', ar: 'الإمارات العربية المتحدة' },
+  SA: { en: 'Saudi Arabia', ar: 'المملكة العربية السعودية' },
+  KW: { en: 'Kuwait', ar: 'الكويت' },
+  JO: { en: 'Jordan', ar: 'الأردن' },
+  QA: { en: 'Qatar', ar: 'قطر' },
+  BH: { en: 'Bahrain', ar: 'البحرين' },
+  OM: { en: 'Oman', ar: 'عُمان' },
+  GB: { en: 'United Kingdom', ar: 'المملكة المتحدة' },
+  DE: { en: 'Germany', ar: 'ألمانيا' },
+  FR: { en: 'France', ar: 'فرنسا' },
+  IT: { en: 'Italy', ar: 'إيطاليا' },
+};
+
+function getCountryLabel(code: string, locale: 'en' | 'ar') {
+  const c = COUNTRY_NAMES[code.toUpperCase()];
+  return c ? (locale === 'ar' ? c.ar : c.en) : code.toUpperCase();
+}
+
+export function CartPage() {
+  const { locale, t, cart, cartSubtotalPiastres, updateCartQty, removeFromCart, navigate, toast } = useStore();
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState<{ code: string; discountPiastres: number } | null>(null);
+
+  const applyCoupon = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!couponInput.trim()) return;
+    try {
+      const res = await api.validateCoupon(couponInput.trim(), cartSubtotalPiastres);
+      if (res.valid && res.code) {
+        setAppliedCoupon({ code: res.code, discountPiastres: res.discountPiastres });
+        toast(t.cart.couponApplied, 'success');
+      }
+    } catch (err) {
+      setAppliedCoupon(null);
+      toast(err instanceof Error ? err.message : 'Invalid code', 'error');
+    }
+  };
+
+  const discountPiastres = appliedCoupon ? appliedCoupon.discountPiastres : 0;
+  const afterDiscount = Math.max(0, cartSubtotalPiastres - discountPiastres);
+  const estimatedShipping = cartSubtotalPiastres === 0 || afterDiscount >= 350000 ? 0 : 9000;
+  const totalPiastres = afterDiscount + estimatedShipping;
+
+  if (cart.length === 0) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-24 text-center">
+        <h1 className="font-display text-4xl font-medium text-[#141412]">{t.cart.empty}</h1>
+        <p className="mt-3 text-sm text-[#5E5952]">{t.cart.emptyHint}</p>
+        <button
+          type="button"
+          onClick={() => navigate('/sunglasses')}
+          className="mt-7 rounded-md bg-[#141412] px-7 py-3 text-sm font-medium text-[#FFFFFF]"
+        >
+          {t.cart.exploreBtn}
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto max-w-[1280px] px-4 py-12 sm:px-6 lg:px-8">
+      <h1 className="font-display text-4xl font-medium text-[#141412]">{t.cart.title}</h1>
+      <div className="mt-8 grid grid-cols-1 gap-10 lg:grid-cols-12">
+        <div className="divide-y divide-[#E2DDD5] border-y border-[#E2DDD5] lg:col-span-8">
+          {cart.map((item) => (
+            <div key={item.key} className="flex gap-5 py-6">
+              <SafeImage
+                src={item.imageUrl}
+                alt={locale === 'ar' ? item.nameAr : item.nameEn}
+                className="h-24 w-28 shrink-0 rounded-lg bg-[#EFECE6] object-cover"
+              />
+              <div className="flex flex-1 flex-col">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <p className="text-xs font-medium text-[#8D7242]">
+                      {locale === 'ar' ? item.brandAr : item.brandEn}
+                    </p>
+                    <h2 className="text-base font-medium text-[#141412]">
+                      {locale === 'ar' ? item.nameAr : item.nameEn}
+                    </h2>
+                    {item.variantLabel && <p className="text-xs text-[#5E5952]">{item.variantLabel}</p>}
+                    {item.prescription && <p className="mt-1 text-xs text-[#4F5642]">{t.cart.rxAttached}</p>}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => removeFromCart(item.key)}
+                    className="text-[#7D766D] hover:text-[#8B3A2E]"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="mt-auto flex items-center justify-between pt-4">
+                  <div className="flex items-center rounded border border-[#E2DDD5] bg-[#FFFFFF]">
+                    <button
+                      type="button"
+                      onClick={() => updateCartQty(item.key, item.quantity - 1)}
+                      className="flex h-8 w-8 items-center justify-center hover:bg-[#EFECE6]"
+                    >
+                      <Minus className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="w-9 text-center text-xs font-medium tabular-nums">{item.quantity}</span>
+                    <button
+                      type="button"
+                      onClick={() => updateCartQty(item.key, item.quantity + 1)}
+                      className="flex h-8 w-8 items-center justify-center hover:bg-[#EFECE6]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <span className="text-base font-semibold tabular-nums">
+                    {formatEGP(item.unitPricePiastres * item.quantity, locale)}
+                  </span>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <aside className="lg:col-span-4">
+          <div className="rounded-xl border border-[#E2DDD5] bg-[#FFFFFF] p-6">
+            <h2 className="font-display text-2xl font-medium">{t.checkout.orderSummary}</h2>
+            <form onSubmit={applyCoupon} className="mt-5 flex gap-2">
+              <input
+                type="text"
+                value={couponInput}
+                onChange={(e) => setCouponInput(e.target.value)}
+                placeholder={t.cart.couponPlaceholder}
+                className="flex-1 rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2 text-xs uppercase focus:border-[#8D7242] focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="rounded-md border border-[#141412] px-4 py-2 text-xs font-medium hover:bg-[#141412] hover:text-[#FFFFFF]"
+              >
+                {t.cart.applyCoupon}
+              </button>
+            </form>
+
+            <dl className="mt-6 space-y-2.5 text-sm">
+              <div className="flex justify-between">
+                <dt className="text-[#5E5952]">{t.cart.subtotal}</dt>
+                <dd className="tabular-nums font-medium">{formatEGP(cartSubtotalPiastres, locale)}</dd>
+              </div>
+              {discountPiastres > 0 && (
+                <div className="flex justify-between text-[#4F5642]">
+                  <dt>
+                    {t.cart.discount} ({appliedCoupon?.code})
+                  </dt>
+                  <dd className="tabular-nums">-{formatEGP(discountPiastres, locale)}</dd>
+                </div>
+              )}
+              <div className="flex justify-between">
+                <dt className="text-[#5E5952]">{t.cart.shipping}</dt>
+                <dd className="tabular-nums">
+                  {estimatedShipping === 0 ? t.cart.free : formatEGP(estimatedShipping, locale)}
+                </dd>
+              </div>
+              <div className="flex justify-between border-t border-[#E2DDD5] pt-3 text-base font-semibold">
+                <dt>{t.cart.total}</dt>
+                <dd className="tabular-nums">{formatEGP(totalPiastres, locale)}</dd>
+              </div>
+            </dl>
+            <p className="mt-2 text-[11px] text-[#7D766D]">{t.cart.baseCurrencyNote}</p>
+            <button
+              type="button"
+              onClick={() => navigate(`/checkout${appliedCoupon ? `?coupon=${appliedCoupon.code}` : ''}`)}
+              className="mt-6 w-full rounded-md bg-[#141412] py-3 text-sm font-medium text-[#FFFFFF] hover:bg-[#2A2925]"
+            >
+              {t.cart.checkoutBtn}
+            </button>
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+export function CheckoutPage() {
+  const { locale, t, cart, cartSubtotalPiastres, clearCart, navigate, setLastOrder, toast, search } = useStore();
+  const initialCoupon = new URLSearchParams(search).get('coupon') || '';
+
+  const [shippingOptions, setShippingOptions] = useState<ShippingOption[]>([]);
+  const [countryCode, setCountryCode] = useState('EG');
+  const [customerName, setCustomerName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
+  const [city, setCity] = useState('');
+  const [address, setAddress] = useState('');
+  const [postalCode, setPostalCode] = useState('');
+  const [notes, setNotes] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<'cod' | 'bank_transfer'>('cod');
+  const [rxConsent, setRxConsent] = useState(false);
+  const [couponCode, setCouponCode] = useState(initialCoupon);
+  const [couponDiscountPiastres, setCouponDiscountPiastres] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+
+  const hasPrescription = useMemo(
+    () => cart.some((i) => Boolean(i.prescription) || i.productType === 'prescription_lens'),
+    [cart]
+  );
+
+  useEffect(() => {
+    api
+      .getShippingOptions()
+      .then((res) => {
+        const opts = res.options || [];
+        setShippingOptions(opts);
+        const allCountries = opts.flatMap((o) => o.countries);
+        if (allCountries.length > 0 && !allCountries.includes(countryCode)) {
+          setCountryCode(allCountries[0]);
+        }
+      })
+      .catch(() => {
+        setShippingOptions([]);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const availableCountries = useMemo(() => {
+    const out: Array<{ code: string; option: ShippingOption }> = [];
+    for (const opt of shippingOptions) {
+      for (const c of opt.countries) {
+        out.push({ code: c.toUpperCase(), option: opt });
+      }
+    }
+    return out;
+  }, [shippingOptions]);
+
+  const activeShipping = useMemo(
+    () => availableCountries.find((c) => c.code === countryCode.toUpperCase())?.option || null,
+    [availableCountries, countryCode]
+  );
+
+  if (cart.length === 0) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-24 text-center">
+        <h1 className="font-display text-3xl">{t.cart.empty}</h1>
+        <button
+          type="button"
+          onClick={() => navigate('/sunglasses')}
+          className="mt-6 rounded-md bg-[#141412] px-6 py-3 text-sm font-medium text-[#FFFFFF]"
+        >
+          {t.cart.exploreBtn}
+        </button>
+      </div>
+    );
+  }
+
+  const afterDiscount = Math.max(0, cartSubtotalPiastres - couponDiscountPiastres);
+  const shippingPiastres = activeShipping
+    ? activeShipping.freeThresholdPiastres !== null && afterDiscount >= activeShipping.freeThresholdPiastres
+      ? 0
+      : activeShipping.feePiastres
+    : 0;
+  const totalPiastres = afterDiscount + shippingPiastres;
+
+  const handleApplyCoupon = async () => {
+    if (!couponCode.trim()) return;
+    try {
+      const res = await api.validateCoupon(couponCode.trim(), cartSubtotalPiastres);
+      if (res.valid) {
+        setCouponDiscountPiastres(res.discountPiastres);
+        toast(t.cart.couponApplied, 'success');
+      }
+    } catch (err) {
+      setCouponDiscountPiastres(0);
+      toast(err instanceof Error ? err.message : 'Invalid code', 'error');
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (!customerName.trim() || !phone.trim() || !city.trim() || !address.trim()) {
+      setError(t.checkout.requiredError);
+      return;
+    }
+    if (hasPrescription && !rxConsent) {
+      setError(t.checkout.rxConsentError);
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await api.createOrder({
+        customerName: customerName.trim(),
+        phone: phone.trim(),
+        email: email.trim(),
+        countryCode: countryCode.toUpperCase(),
+        city: city.trim(),
+        address: address.trim(),
+        postalCode: postalCode.trim(),
+        notes: notes.trim(),
+        paymentMethod,
+        couponCode: couponCode.trim(),
+        prescriptionConsent: hasPrescription ? rxConsent : false,
+        items: cart.map((i) => ({
+          productId: i.productId,
+          variantId: i.variantId,
+          quantity: i.quantity,
+          variantLabel: i.variantLabel,
+          prescription: i.prescription || null,
+        })),
+      });
+      setLastOrder(res.order);
+      clearCart();
+      navigate(`/order/${res.order.orderNumber}`, true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Order submission failed.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="mx-auto max-w-[1280px] px-4 py-12 sm:px-6 lg:px-8">
+      <h1 className="font-display text-4xl font-medium text-[#141412]">{t.checkout.title}</h1>
+      <form onSubmit={handleSubmit} className="mt-8 grid grid-cols-1 gap-10 lg:grid-cols-12">
+        <div className="space-y-6 lg:col-span-7">
+          <div className="space-y-4 rounded-xl border border-[#E2DDD5] bg-[#FFFFFF] p-6">
+            <h2 className="font-display text-2xl font-medium">{t.checkout.customerInfo}</h2>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#5E5952]">{t.checkout.fullName} *</label>
+                <input
+                  required
+                  value={customerName}
+                  onChange={(e) => setCustomerName(e.target.value)}
+                  className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm focus:border-[#8D7242] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#5E5952]">{t.checkout.phone} *</label>
+                <input
+                  required
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm focus:border-[#8D7242] focus:outline-none"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-medium text-[#5E5952]">{t.checkout.email}</label>
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm focus:border-[#8D7242] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#5E5952]">{t.checkout.country} *</label>
+                <select
+                  value={countryCode}
+                  onChange={(e) => setCountryCode(e.target.value)}
+                  className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm focus:border-[#8D7242] focus:outline-none"
+                >
+                  {availableCountries.length > 0 ? (
+                    availableCountries.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {getCountryLabel(c.code, locale)} ({c.code})
+                      </option>
+                    ))
+                  ) : (
+                    <option value="EG">{getCountryLabel('EG', locale)} (EG)</option>
+                  )}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#5E5952]">{t.checkout.city} *</label>
+                <input
+                  required
+                  value={city}
+                  onChange={(e) => setCity(e.target.value)}
+                  className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm focus:border-[#8D7242] focus:outline-none"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-medium text-[#5E5952]">{t.checkout.address} *</label>
+                <input
+                  required
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm focus:border-[#8D7242] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#5E5952]">{t.checkout.postalCode}</label>
+                <input
+                  value={postalCode}
+                  onChange={(e) => setPostalCode(e.target.value)}
+                  className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm focus:border-[#8D7242] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#5E5952]">{t.checkout.notes}</label>
+                <input
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm focus:border-[#8D7242] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {activeShipping && (
+              <div className="rounded-lg border border-[#E2DDD5] bg-[#F7F5F2] p-3.5 text-xs text-[#4A4640]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-[#141412]">
+                    {t.checkout.shippingZone}: {locale === 'ar' ? activeShipping.nameAr : activeShipping.nameEn}
+                  </span>
+                  <span className="tabular-nums">
+                    {t.checkout.deliveryEstimate}: {activeShipping.estimatedMinDays}–{activeShipping.estimatedMaxDays} {t.checkout.days}
+                  </span>
+                </div>
+                {activeShipping.freeThresholdPiastres !== null && (
+                  <p className="mt-1 text-[#4F5642]">
+                    {t.checkout.freeThreshold}: {formatEGP(activeShipping.freeThresholdPiastres, locale)}
+                  </p>
+                )}
+                {(activeShipping.restrictionNoteEn || activeShipping.restrictionNoteAr) && (
+                  <p className="mt-1 text-[#5E5952]">
+                    {locale === 'ar' ? activeShipping.restrictionNoteAr : activeShipping.restrictionNoteEn}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {hasPrescription && (
+            <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-[#D8C9AB] bg-[#FBF8F1] p-5 text-xs leading-relaxed text-[#141412]">
+              <input
+                type="checkbox"
+                checked={rxConsent}
+                onChange={(e) => setRxConsent(e.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 accent-[#141412]"
+              />
+              <span>{t.checkout.rxConsentCheckbox}</span>
+            </label>
+          )}
+
+          <div className="space-y-3 rounded-xl border border-[#E2DDD5] bg-[#FFFFFF] p-6">
+            <h2 className="font-display text-2xl font-medium">{t.checkout.paymentMethod}</h2>
+            <label
+              className={`flex cursor-pointer items-start gap-3 rounded-lg border p-4 ${
+                paymentMethod === 'cod' ? 'border-[#141412] bg-[#F7F5F2]' : 'border-[#E2DDD5]'
+              }`}
+            >
+              <input
+                type="radio"
+                name="pay"
+                checked={paymentMethod === 'cod'}
+                onChange={() => setPaymentMethod('cod')}
+                className="mt-1 accent-[#141412]"
+              />
+              <div>
+                <p className="text-sm font-medium">{t.checkout.cod}</p>
+                <p className="text-xs text-[#5E5952]">{t.checkout.codDesc}</p>
+              </div>
+            </label>
+            <label
+              className={`flex cursor-pointer items-start gap-3 rounded-lg border p-4 ${
+                paymentMethod === 'bank_transfer' ? 'border-[#141412] bg-[#F7F5F2]' : 'border-[#E2DDD5]'
+              }`}
+            >
+              <input
+                type="radio"
+                name="pay"
+                checked={paymentMethod === 'bank_transfer'}
+                onChange={() => setPaymentMethod('bank_transfer')}
+                className="mt-1 accent-[#141412]"
+              />
+              <div>
+                <p className="text-sm font-medium">{t.checkout.bankTransfer}</p>
+                <p className="text-xs text-[#5E5952]">{t.checkout.bankDesc}</p>
+              </div>
+            </label>
+            <p className="text-[11px] text-[#7D766D]">{t.checkout.onlineNote}</p>
+          </div>
+        </div>
+
+        <aside className="lg:col-span-5">
+          <div className="rounded-xl border border-[#E2DDD5] bg-[#FFFFFF] p-6">
+            <h2 className="font-display text-2xl font-medium">{t.checkout.orderSummary}</h2>
+            <ul className="mt-4 divide-y divide-[#E2DDD5] text-xs">
+              {cart.map((item) => (
+                <li key={item.key} className="flex justify-between gap-3 py-3">
+                  <div>
+                    <p className="font-medium text-[#141412]">
+                      {locale === 'ar' ? item.nameAr : item.nameEn} × {item.quantity}
+                    </p>
+                    {item.variantLabel && <p className="text-[#5E5952]">{item.variantLabel}</p>}
+                  </div>
+                  <span className="font-semibold tabular-nums">
+                    {formatEGP(item.unitPricePiastres * item.quantity, locale)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+
+            <div className="mt-4 flex gap-2">
+              <input
+                type="text"
+                value={couponCode}
+                onChange={(e) => setCouponCode(e.target.value)}
+                placeholder={t.cart.couponPlaceholder}
+                className="flex-1 rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2 text-xs uppercase"
+              />
+              <button
+                type="button"
+                onClick={handleApplyCoupon}
+                className="rounded-md border border-[#141412] px-4 py-2 text-xs font-medium"
+              >
+                {t.cart.applyCoupon}
+              </button>
+            </div>
+
+            <dl className="mt-5 space-y-2 border-t border-[#E2DDD5] pt-4 text-sm">
+              <div className="flex justify-between">
+                <dt className="text-[#5E5952]">{t.cart.subtotal}</dt>
+                <dd className="tabular-nums">{formatEGP(cartSubtotalPiastres, locale)}</dd>
+              </div>
+              {couponDiscountPiastres > 0 && (
+                <div className="flex justify-between text-[#4F5642]">
+                  <dt>{t.cart.discount}</dt>
+                  <dd className="tabular-nums">-{formatEGP(couponDiscountPiastres, locale)}</dd>
+                </div>
+              )}
+              <div className="flex justify-between">
+                <dt className="text-[#5E5952]">{t.cart.shipping}</dt>
+                <dd className="tabular-nums">
+                  {shippingPiastres === 0 ? t.cart.free : formatEGP(shippingPiastres, locale)}
+                </dd>
+              </div>
+              <div className="flex justify-between border-t border-[#E2DDD5] pt-2 text-base font-semibold">
+                <dt>{t.cart.total}</dt>
+                <dd className="tabular-nums">{formatEGP(totalPiastres, locale)}</dd>
+              </div>
+            </dl>
+            <p className="mt-2 text-[11px] text-[#7D766D]">{t.cart.baseCurrencyNote}</p>
+
+            {error && (
+              <p className="mt-4 flex items-center gap-2 rounded-md bg-[#FBF1EF] p-3 text-xs text-[#8B3A2E]">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>{error}</span>
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="mt-6 w-full rounded-md bg-[#141412] py-3.5 text-sm font-medium text-[#FFFFFF] hover:bg-[#2A2925] disabled:opacity-50"
+            >
+              {submitting ? t.checkout.placing : t.checkout.placeOrder}
+            </button>
+          </div>
+        </aside>
+      </form>
+    </div>
+  );
+}
+
+export function OrderConfirmationPage({ orderNumber }: { orderNumber: string }) {
+  const { locale, t, lastOrder, navigate, settings } = useStore();
+  const [phoneVerify, setPhoneVerify] = useState('');
+  const [lookedUp, setLookedUp] = useState<OrderSummary | null>(
+    lastOrder && (lastOrder.orderNumber === orderNumber || lastOrder.order_number === orderNumber)
+      ? lastOrder
+      : null
+  );
+  const [verifyErr, setVerifyErr] = useState('');
+
+  const handleLookup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setVerifyErr('');
+    try {
+      const res = await api.lookupOrder(orderNumber, phoneVerify);
+      setLookedUp(res.order);
+    } catch (err) {
+      setVerifyErr(err instanceof Error ? err.message : 'Verification failed');
+    }
+  };
+
+  if (!lookedUp) {
+    return (
+      <div className="mx-auto max-w-md px-4 py-20">
+        <h1 className="font-display text-center text-3xl">{t.checkout.trackOrder}</h1>
+        <p className="mt-2 text-center text-xs tabular-nums text-[#5E5952]">{orderNumber}</p>
+        <form onSubmit={handleLookup} className="mt-6 space-y-3 rounded-xl border border-[#E2DDD5] bg-[#FFFFFF] p-6">
+          <label className="block text-xs font-medium text-[#5E5952]">{t.checkout.phone}</label>
+          <input
+            required
+            value={phoneVerify}
+            onChange={(e) => setPhoneVerify(e.target.value)}
+            className="w-full rounded-md border border-[#E2DDD5] px-3 py-2 text-sm"
+          />
+          {verifyErr && <p className="text-xs text-[#8B3A2E]">{verifyErr}</p>}
+          <button type="submit" className="w-full rounded-md bg-[#141412] py-2.5 text-sm font-medium text-[#FFFFFF]">
+            {t.checkout.trackOrder}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  const rxStatus = lookedUp.prescriptionStatus || lookedUp.prescription_status;
+  const subtotalP = lookedUp.subtotalPiastres ?? lookedUp.subtotal_piastres ?? 0;
+  const discountP = lookedUp.discountPiastres ?? lookedUp.discount_piastres ?? 0;
+  const shippingP = lookedUp.shippingPiastres ?? lookedUp.shipping_piastres ?? 0;
+  const totalP = lookedUp.totalPiastres ?? lookedUp.total_piastres ?? 0;
+  const payMethod = lookedUp.paymentMethod || lookedUp.payment_method || 'cod';
+  const payStatusKey = (lookedUp.paymentStatus || lookedUp.payment_status || 'pending') as keyof typeof t.checkout.paymentStatusLabels;
+  const payStatusLabel = t.checkout.paymentStatusLabels[payStatusKey] || String(payStatusKey);
+  const bankInstructions =
+    lookedUp.paymentInstructions ||
+    (locale === 'ar' ? settings.payment_config?.instructionsAr : settings.payment_config?.instructionsEn) ||
+    '';
+
+  return (
+    <div className="mx-auto max-w-2xl px-4 py-16 sm:px-6">
+      <div className="rounded-xl border border-[#E2DDD5] bg-[#FFFFFF] p-8 sm:p-10">
+        <div className="flex flex-col items-center text-center">
+          <CheckCircle2 className="h-10 w-10 text-[#4F5642]" />
+          <p className="mt-4 text-xs font-semibold uppercase tracking-[0.2em] text-[#8D7242]">
+            {t.brand.name}
+          </p>
+          <h1 className="font-display mt-1 text-4xl font-medium text-[#141412]">
+            {t.checkout.confirmationTitle}
+          </h1>
+          <p className="mt-2 text-sm text-[#5E5952]">{t.checkout.confirmationDesc}</p>
+          <p className="mt-4 rounded-md bg-[#F7F5F2] px-4 py-2 text-sm font-semibold tabular-nums">
+            {t.checkout.orderNumber}: {lookedUp.orderNumber || lookedUp.order_number}
+          </p>
+          <div className="mt-3 flex flex-wrap justify-center gap-4 text-xs text-[#5E5952]">
+            <span>
+              {t.checkout.orderStatus}: <strong className="uppercase text-[#141412]">{lookedUp.status}</strong>
+            </span>
+            <span>
+              {t.checkout.paymentStatus}: <strong className="text-[#141412]">{payStatusLabel}</strong>
+            </span>
+          </div>
+        </div>
+
+        {payMethod === 'bank_transfer' && bankInstructions && (
+          <div className="mt-6 rounded-lg border border-[#E2DDD5] bg-[#F7F5F2] p-4 text-xs text-[#4A4640]">
+            <p className="font-semibold text-[#141412]">{t.checkout.bankInstructions}</p>
+            <p className="mt-1 whitespace-pre-line">{bankInstructions}</p>
+          </div>
+        )}
+
+        {rxStatus === 'pending_review' && (
+          <div className="mt-6 rounded-lg border border-[#D8C9AB] bg-[#FBF8F1] p-4 text-xs text-[#5C4C2E]">
+            {t.checkout.rxPendingNotice}
+          </div>
+        )}
+
+        <ul className="mt-8 divide-y divide-[#E2DDD5] border-y border-[#E2DDD5] text-sm">
+          {(lookedUp.items || []).map((item, idx) => {
+            const unitP = item.unitPricePiastres ?? item.unit_price_piastres ?? 0;
+            const lineP = item.lineTotalPiastres ?? item.line_total_piastres ?? unitP * item.quantity;
+            return (
+              <li key={idx} className="flex justify-between py-3">
+                <div>
+                  <p className="font-medium">
+                    {locale === 'ar'
+                      ? item.nameAr || item.product_name_ar
+                      : item.nameEn || item.product_name_en}{' '}
+                    × {item.quantity}
+                  </p>
+                  {(item.variantLabel || item.variant_label) && (
+                    <p className="text-xs text-[#5E5952]">{item.variantLabel || item.variant_label}</p>
+                  )}
+                </div>
+                <span className="font-medium tabular-nums">{formatEGP(lineP, locale)}</span>
+              </li>
+            );
+          })}
+        </ul>
+
+        <dl className="mt-5 space-y-1.5 text-sm">
+          <div className="flex justify-between">
+            <dt className="text-[#5E5952]">{t.cart.subtotal}</dt>
+            <dd className="tabular-nums">{formatEGP(subtotalP, locale)}</dd>
+          </div>
+          {discountP > 0 && (
+            <div className="flex justify-between text-[#4F5642]">
+              <dt>{t.cart.discount}</dt>
+              <dd className="tabular-nums">-{formatEGP(discountP, locale)}</dd>
+            </div>
+          )}
+          <div className="flex justify-between">
+            <dt className="text-[#5E5952]">{t.cart.shipping}</dt>
+            <dd className="tabular-nums">{shippingP === 0 ? t.cart.free : formatEGP(shippingP, locale)}</dd>
+          </div>
+          <div className="flex justify-between border-t border-[#E2DDD5] pt-2 text-base font-semibold">
+            <dt>{t.cart.total}</dt>
+            <dd className="tabular-nums">{formatEGP(totalP, locale)}</dd>
+          </div>
+        </dl>
+
+        <div className="no-print mt-8 flex flex-wrap justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-2 rounded-md border border-[#E2DDD5] px-5 py-2.5 text-xs font-medium hover:bg-[#EFECE6]"
+          >
+            <Printer className="h-4 w-4" />
+            <span>{t.checkout.printReceipt}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            className="rounded-md bg-[#141412] px-6 py-2.5 text-xs font-medium text-[#FFFFFF]"
+          >
+            {t.checkout.continueShopping}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

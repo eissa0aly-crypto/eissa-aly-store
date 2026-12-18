@@ -1,0 +1,123 @@
+@import "tailwindcss";
+
+@theme {
+  --color-canvas: #F7F5F2;
+  --color-surface: #FFFFFF;
+  --color-stone-soft: #EFECE6;
+  --color-hairline: #E2DDD5;
+  --color-ink: #141412;
+  --color-ink-muted: #5E5952;
+  --color-gold: #8D7242;
+  --color-olive: #4F5642;
+
+  --font-display: "Cormorant Garamond", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-arabic: "IBM Plex Sans Arabic", system-ui, -apple-system, sans-serif;
+}
+
+:root {
+  color-scheme: light;
+  background-color: #F7F5F2;
+  color: #141412;
+}
+
+html {
+  scroll-behavior: smooth;
+  font-family: var(--font-sans);
+}
+
+html[lang="ar"] {
+  font-family: var(--font-arabic);
+}
+
+html[lang="ar"] .font-display {
+  font-family: var(--font-arabic);
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Seamless Infinite Luxury Brand Marquee */
+@keyframes ea-marquee-ltr {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+@keyframes ea-marquee-rtl {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(50%, 0, 0);
+  }
+}
+
+.ea-marquee-track {
+  display: flex;
+  width: max-content;
+  will-change: transform;
+  animation: ea-marquee-ltr 38s linear infinite;
+}
+
+[dir="rtl"] .ea-marquee-track {
+  animation-name: ea-marquee-rtl;
+}
+
+.ea-marquee-wrapper:hover .ea-marquee-track,
+.ea-marquee-wrapper:focus-within .ea-marquee-track {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ea-marquee-track {
+    animation: none;
+  }
+  .ea-marquee-wrapper {
+    overflow-x: auto;
+  }
+}
+
+/* Smooth fade-in for modals and drawers */
+@keyframes ea-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.ea-fade-in {
+  animation: ea-fade-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Thin subtle scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #D5CFC5;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #B9B1A4;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}
