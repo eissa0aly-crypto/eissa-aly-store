@@ -6,8 +6,8 @@ on:
       - main
   workflow_dispatch:
 
-# IMPORTANT: Use ONLY GitHub Actions for deployments.
-# Do NOT enable Cloudflare Workers Git integration on the same repo to prevent duplicate deploys.
+# Use GitHub Actions only for deployments.
+# Do not enable Cloudflare Workers Git integration on the same repo.
 
 jobs:
   verify-and-deploy:
@@ -24,15 +24,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
 
-      - name: Install dependencies (prefer lockfile)
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install --no-audit --no-fund
-          fi
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
 
       - name: TypeScript type check
         run: npm run lint
