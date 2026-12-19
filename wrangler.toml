@@ -1,22 +1,22 @@
-name = "eissa-aly-optical-store"
+
+name = "eissa-aly-store"
 main = "src/worker/index.ts"
 compatibility_date = "2026-08-04"
 compatibility_flags = ["nodejs_compat"]
 
 [vars]
-# Comma-separated allowed CORS origins in production (leave empty to restrict to same-origin only)
 ALLOWED_ORIGINS = ""
 ENVIRONMENT = "production"
 
 [[d1_databases]]
 binding = "DB"
 database_name = "eissa-aly-store-db"
-database_id = "<REPLACE_WITH_YOUR_D1_DATABASE_ID>"
+database_id = "b4dd1bc7-0819-445b-af4b-466350ea0806"
 migrations_dir = "migrations"
 
 [[kv_namespaces]]
 binding = "CATALOG_CACHE"
-id = "<REPLACE_WITH_YOUR_KV_NAMESPACE_ID>"
+id = "1039614c612a49b7a65f6874029d9a56"
 
 [[r2_buckets]]
 binding = "MEDIA_BUCKET"
