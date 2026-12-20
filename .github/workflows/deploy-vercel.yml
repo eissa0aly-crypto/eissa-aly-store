@@ -1,0 +1,52 @@
+name: Deploy Standby — Vercel Hobby (Review Commercial Terms)
+
+# IMPORTANT: Manual trigger ONLY (`workflow_dispatch`) until reviewed and approved.
+# CAUTION: Vercel Hobby plan prohibits commercial use under Vercel's Terms of Service.
+# Confirm eligibility or upgrade to Vercel Pro before using Vercel for commercial production traffic.
+# Static/Read-Only frontend standby — Vercel cannot mount Cloudflare D1/KV/R2 bindings natively.
+# Required repository secrets:
+#   - VERCEL_TOKEN
+#   - VERCEL_ORG_ID
+#   - VERCEL_PROJECT_ID
+
+on:
+  workflow_dispatch:
+
+jobs:
+  deploy-vercel:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: TypeScript type check
+        run: npm run lint
+
+      - name: Build static SPA bundle (Vercel standby)
+        env:
+          VITE_PRIMARY_SITE_URL: ${{ vars.VITE_PRIMARY_SITE_URL || 'https://eissa-aly-store.eissa0aly.workers.dev' }}
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://eissa-aly-store.eissa0aly.workers.dev' }}
+        run: npm run build
+
+      - name: Deploy prebuilt dist to Vercel
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: npx --yes vercel@39 deploy --prod --yes --token="$VERCEL_TOKEN"

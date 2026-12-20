@@ -10,6 +10,7 @@ import type {
   ShippingOption,
   SiteSettings,
 } from '../types/store';
+import { resolveApiUrl } from '../config/runtime';
 
 export interface ProductQueryParams {
   q?: string;
@@ -64,11 +65,25 @@ async function apiFetch<T>(
     headers['X-Requested-With'] = 'EissaAlyAdmin';
   }
 
-  const res = await fetch(url, {
-    ...init,
-    headers,
-    credentials: 'include',
-  });
+  const targetUrl = resolveApiUrl(url);
+  let res: Response;
+  try {
+    res = await fetch(targetUrl, {
+      ...init,
+      headers,
+      credentials: 'include',
+    });
+  } catch {
+    const isCrossOrigin = /^https?:\/\//i.test(targetUrl);
+    const err = new Error(
+      isCrossOrigin
+        ? `Unable to reach API server at ${new URL(targetUrl).origin}. Check that the backend Worker is deployed and allows this origin in CORS.`
+        : `Network error reaching ${targetUrl}. Please check that the server is running and retry.`
+    ) as ApiError;
+    err.status = 0;
+    err.code = 'NETWORK_ERROR';
+    throw err;
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const payload = data as { error?: string; code?: string };
@@ -148,9 +163,10 @@ export const api = {
       body: JSON.stringify({ code, subtotalPiastres }),
     }),
 
-  createOrder: (payload: Record<string, unknown>) =>
-    apiFetch<{ ok: boolean; order: OrderSummary }>('/api/v1/orders', {
+  createOrder: (payload: Record<string, unknown>, idempotencyKey?: string) =>
+    apiFetch<{ ok: boolean; order: OrderSummary; replayed?: boolean }>('/api/v1/orders', {
       method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
       body: JSON.stringify(payload),
     }),
 
@@ -184,25 +200,31 @@ export const api = {
 
   // Admin Auth & RBAC (v1, cookie session + CSRF header)
   adminStatus: () =>
-    apiFetch<{ hasOwner: boolean; bootstrapConfigured: boolean }>('/api/v1/admin/status'),
+    apiFetch<{ hasOwner: boolean; bootstrapConfigured: boolean; previewClaimAllowed?: boolean }>('/api/v1/admin/status'),
 
   adminBootstrap: (payload: {
-    bootstrapSecret: string;
-    email: string;
-    username?: string;
+    bootstrapSecret?: string;
+    username: string;
+    email?: string;
     fullName: string;
     password: string;
-  }) =>
-    apiFetch<{ ok: boolean; user: AdminUser; csrfToken: string }>('/api/v1/admin/bootstrap', {
+    mustRotatePassword?: boolean;
+  }) => {
+    const headers: Record<string, string> = {};
+    if (payload.bootstrapSecret && payload.bootstrapSecret.trim()) {
+      headers['X-Bootstrap-Secret'] = payload.bootstrapSecret.trim();
+    }
+    return apiFetch<{ ok: boolean; user: AdminUser; csrfToken: string }>('/api/v1/admin/bootstrap', {
       method: 'POST',
-      headers: { 'X-Bootstrap-Secret': payload.bootstrapSecret },
+      headers,
       body: JSON.stringify(payload),
-    }),
+    });
+  },
 
-  adminLogin: (identifier: string, password: string) =>
+  adminLogin: (username: string, password: string) =>
     apiFetch<{ ok: boolean; user: AdminUser; csrfToken: string }>('/api/v1/admin/login', {
       method: 'POST',
-      body: JSON.stringify({ identifier, password }),
+      body: JSON.stringify({ username, password }),
     }),
 
   adminLogout: (csrfToken?: string | null) =>
@@ -213,6 +235,26 @@ export const api = {
     ),
 
   adminMe: () => apiFetch<{ user: AdminUser; csrfToken: string }>('/api/v1/admin/me'),
+
+  adminChangePassword: (
+    payload: { currentPassword: string; newPassword: string },
+    csrfToken: string | null
+  ) =>
+    apiFetch<{ ok: boolean; csrfToken: string }>(
+      '/api/v1/admin/change-password',
+      { method: 'POST', body: JSON.stringify(payload) },
+      csrfToken
+    ),
+
+  adminUpdateProfile: (
+    payload: { username?: string; fullName?: string; email?: string },
+    csrfToken: string | null
+  ) =>
+    apiFetch<{ ok: boolean; username: string; fullName: string }>(
+      '/api/v1/admin/update-profile',
+      { method: 'POST', body: JSON.stringify(payload) },
+      csrfToken
+    ),
 
   adminDashboard: () =>
     apiFetch<{
@@ -437,7 +479,7 @@ export const api = {
     }>('/api/v1/admin/staff'),
 
   adminCreateStaff: (
-    payload: { email: string; username?: string; fullName: string; password: string; role: string },
+    payload: { username: string; email?: string; fullName: string; password: string; role: string },
     csrfToken: string | null
   ) =>
     apiFetch<{ ok: boolean; id: number }>(
@@ -470,4 +512,516 @@ export const api = {
         created_at: string;
       }>;
     }>('/api/v1/admin/audit-logs'),
+
+  // Enterprise Analytics
+  adminDashboardAnalytics: () =>
+    apiFetch<{
+      currency: string;
+      daily: Array<{ period: string; orders_count: number; revenue_piastres: number }>;
+      weekly: Array<{ period: string; orders_count: number; revenue_piastres: number }>;
+      monthly: Array<{ period: string; orders_count: number; revenue_piastres: number }>;
+      topProducts: Array<{
+        product_id: number;
+        product_name_en: string;
+        product_name_ar: string;
+        units_sold: number;
+        revenue_piastres: number;
+      }>;
+      orderBreakdown: Array<{ status: string; count: number }>;
+      totalCustomers: number;
+    }>('/api/v1/admin/dashboard/analytics'),
+
+  // Categories Edit / Delete
+  adminUpdateCategory: (id: number, payload: Record<string, unknown>, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/v1/admin/categories/${id}`,
+      { method: 'PUT', body: JSON.stringify(payload) },
+      csrfToken
+    ),
+  adminDeleteCategory: (id: number, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/v1/admin/categories/${id}`,
+      { method: 'DELETE' },
+      csrfToken
+    ),
+
+  // Product Variants & Images
+  adminGetVariants: (productId: number) =>
+    apiFetch<{ variants: ProductVariant[] }>(`/api/v1/admin/products/${productId}/variants`),
+  adminCreateVariant: (payload: Record<string, unknown>, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean; id: number }>(
+      '/api/v1/admin/variants',
+      { method: 'POST', body: JSON.stringify(payload) },
+      csrfToken
+    ),
+  adminUpdateVariant: (id: number, payload: Record<string, unknown>, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/v1/admin/variants/${id}`,
+      { method: 'PUT', body: JSON.stringify(payload) },
+      csrfToken
+    ),
+  adminDeleteVariant: (id: number, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/v1/admin/variants/${id}`,
+      { method: 'DELETE' },
+      csrfToken
+    ),
+  adminGetProductImages: (productId: number) =>
+    apiFetch<{ images: ProductImage[] }>(`/api/v1/admin/products/${productId}/images`),
+  adminAddProductImage: (productId: number, payload: Record<string, unknown>, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean; id: number }>(
+      `/api/v1/admin/products/${productId}/images`,
+      { method: 'POST', body: JSON.stringify(payload) },
+      csrfToken
+    ),
+  adminPatchProductImage: (
+    imageId: number,
+    payload: { sort_order?: number; setPrimary?: boolean; alt_en?: string; alt_ar?: string },
+    csrfToken: string | null
+  ) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/v1/admin/product-images/${imageId}`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+      csrfToken
+    ),
+  adminDeleteProductImage: (imageId: number, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/v1/admin/product-images/${imageId}`,
+      { method: 'DELETE' },
+      csrfToken
+    ),
+
+  // Order History & Payment Reference
+  adminGetOrderHistory: (orderId: number) =>
+    apiFetch<{
+      history: Array<{
+        id: number;
+        from_status: string;
+        to_status: string;
+        note: string;
+        actor_email: string;
+        created_at: string;
+      }>;
+    }>(`/api/v1/admin/orders/${orderId}/history`),
+  adminUpdatePayment: (
+    orderId: number,
+    payload: { payment_status?: string; external_reference?: string; instructions_note?: string },
+    csrfToken: string | null
+  ) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/v1/admin/payments/${orderId}`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+      csrfToken
+    ),
+
+  // Promotions / Coupons CRUD
+  adminGetPromotions: () =>
+    apiFetch<{
+      promotions: Array<{
+        id: number;
+        code: string;
+        title_en: string;
+        title_ar: string;
+        discount_type: 'percent' | 'fixed_piastres';
+        discount_value: number;
+        min_subtotal_piastres: number;
+        max_uses: number | null;
+        used_count: number;
+        max_uses_per_customer: number | null;
+        starts_at: string | null;
+        ends_at: string | null;
+        is_active: boolean;
+      }>;
+    }>('/api/v1/admin/promotions'),
+  adminCreatePromotion: (payload: Record<string, unknown>, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean; id: number }>(
+      '/api/v1/admin/promotions',
+      { method: 'POST', body: JSON.stringify(payload) },
+      csrfToken
+    ),
+  adminUpdatePromotion: (id: number, payload: Record<string, unknown>, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/v1/admin/promotions/${id}`,
+      { method: 'PUT', body: JSON.stringify(payload) },
+      csrfToken
+    ),
+  adminDeletePromotion: (id: number, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/v1/admin/promotions/${id}`,
+      { method: 'DELETE' },
+      csrfToken
+    ),
+
+  // Customers & Newsletter
+  adminGetCustomers: (q = '') =>
+    apiFetch<{
+      customers: Array<{
+        id: number;
+        full_name: string;
+        phone: string;
+        email: string;
+        notes: string;
+        orders_count: number;
+        total_spent_piastres: number;
+        created_at: string;
+      }>;
+    }>(`/api/v1/admin/customers${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+  adminUpdateCustomerNotes: (id: number, notes: string, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/v1/admin/customers/${id}`,
+      { method: 'PATCH', body: JSON.stringify({ notes }) },
+      csrfToken
+    ),
+  adminGetNewsletter: () =>
+    apiFetch<{
+      subscribers: Array<{ id: number; email: string; locale: string; created_at: string }>;
+    }>('/api/v1/admin/newsletter'),
+  adminDeleteSubscriber: (id: number, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/v1/admin/newsletter/${id}`,
+      { method: 'DELETE' },
+      csrfToken
+    ),
+
+  // Encrypted Integrations & API Keys (Owner / integrations:manage)
+  adminGetIntegrations: () =>
+    apiFetch<{
+      masterKeyConfigured: boolean;
+      integrations: Array<{
+        id: number;
+        provider: string;
+        displayName: string;
+        category: string;
+        isEnabled: boolean;
+        hasKey: boolean;
+        keyHint: string;
+        config: Record<string, unknown>;
+        status: string;
+        lastTestAt: string | null;
+        lastTestMessage: string;
+        updatedAt: string;
+      }>;
+    }>('/api/v1/admin/integrations'),
+  adminCreateIntegration: (
+    payload: {
+      provider: string;
+      displayName: string;
+      category: string;
+      apiKey?: string;
+      isEnabled?: boolean;
+      config?: Record<string, unknown>;
+    },
+    csrfToken: string | null
+  ) =>
+    apiFetch<{ ok: boolean; id: number; provider: string }>(
+      '/api/v1/admin/integrations',
+      { method: 'POST', body: JSON.stringify(payload) },
+      csrfToken
+    ),
+  adminUpdateIntegration: (
+    provider: string,
+    payload: {
+      displayName?: string;
+      apiKey?: string;
+      isEnabled?: boolean;
+      config?: Record<string, unknown>;
+    },
+    csrfToken: string | null
+  ) =>
+    apiFetch<{ ok: boolean; keyHint: string; status: string }>(
+      `/api/v1/admin/integrations/${encodeURIComponent(provider)}`,
+      { method: 'PUT', body: JSON.stringify(payload) },
+      csrfToken
+    ),
+  adminDeleteIntegration: (provider: string, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/v1/admin/integrations/${encodeURIComponent(provider)}`,
+      { method: 'DELETE' },
+      csrfToken
+    ),
+  adminTestIntegration: (provider: string, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean; status: string; message: string }>(
+      `/api/v1/admin/integrations/${encodeURIComponent(provider)}/test`,
+      { method: 'POST' },
+      csrfToken
+    ),
+
+  // Excel (.xlsx / .csv) Import & Export
+  adminGetExcelJobs: () =>
+    apiFetch<{
+      jobs: Array<{
+        id: number;
+        entity_type: string;
+        filename: string;
+        format: string;
+        total_rows: number;
+        inserted_rows: number;
+        updated_rows: number;
+        failed_rows: number;
+        status: string;
+        errors: Array<{ row: number; error: string }>;
+        actor_email: string;
+        created_at: string;
+      }>;
+    }>('/api/v1/admin/excel/jobs'),
+  adminExcelPreview: (entity: string, file: File, csrfToken: string | null) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return apiFetch<{
+      ok: boolean;
+      entity: string;
+      format: string;
+      headers: string[];
+      totalRows: number;
+      validRows: number;
+      insertCount: number;
+      updateCount: number;
+      errorCount: number;
+      errors: Array<{ row: number; error: string }>;
+      previewRows: Array<{
+        rowNumber: number;
+        valid: boolean;
+        action: string;
+        error?: string;
+        data: Record<string, string>;
+      }>;
+    }>(`/api/v1/admin/excel/preview/${encodeURIComponent(entity)}`, { method: 'POST', body: fd }, csrfToken);
+  },
+  adminExcelImport: (entity: string, file: File, csrfToken: string | null) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return apiFetch<{
+      ok: boolean;
+      status: string;
+      totalRows: number;
+      inserted: number;
+      updated: number;
+      failed: number;
+      errors: Array<{ row: number; error: string }>;
+    }>(`/api/v1/admin/excel/import/${encodeURIComponent(entity)}`, { method: 'POST', body: fd }, csrfToken);
+  },
+  adminExcelTemplateUrl: (entity: string, format: 'xlsx' | 'csv') =>
+    resolveApiUrl(`/api/v1/admin/excel/template/${encodeURIComponent(entity)}?format=${format}`),
+  adminExcelExportUrl: (entity: string, format: 'xlsx' | 'csv') =>
+    resolveApiUrl(`/api/v1/admin/excel/export/${encodeURIComponent(entity)}?format=${format}`),
+
+  // Backup & Restore
+  adminGetBackups: () =>
+    apiFetch<{
+      backups: Array<{
+        id: string;
+        schema_version: string;
+        backup_type: string;
+        size_bytes: number;
+        row_count: number;
+        checksum_sha256: string;
+        status: string;
+        notes: string;
+        created_by_email: string;
+        created_at: string;
+      }>;
+    }>('/api/v1/admin/backups'),
+  adminCreateBackup: (notes: string, csrfToken: string | null) =>
+    apiFetch<{
+      ok: boolean;
+      backup: {
+        id: string;
+        schemaVersion: string;
+        sizeBytes: number;
+        rowCount: number;
+        checksumSha256: string;
+      };
+    }>('/api/v1/admin/backups', { method: 'POST', body: JSON.stringify({ notes }) }, csrfToken),
+  adminBackupDownloadUrl: (backupId: string) =>
+    resolveApiUrl(`/api/v1/admin/backups/${encodeURIComponent(backupId)}/download`),
+  adminVerifyBackup: (backupId: string, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean; checksumValid: boolean; schemaVersion: string }>(
+      `/api/v1/admin/backups/${encodeURIComponent(backupId)}/verify`,
+      { method: 'POST' },
+      csrfToken
+    ),
+  adminRestorePreview: (backupId: string, csrfToken: string | null) =>
+    apiFetch<{
+      ok: boolean;
+      checksumValid: boolean;
+      preview: {
+        schemaVersion: string;
+        createdAt: string;
+        tables: Array<{ table: string; rowCount: number }>;
+        totalRows: number;
+      };
+    }>(`/api/v1/admin/backups/${encodeURIComponent(backupId)}/restore-preview`, { method: 'POST' }, csrfToken),
+  adminRestoreBackup: (backupId: string, confirmPhrase: string, csrfToken: string | null) =>
+    apiFetch<{
+      ok: boolean;
+      restoredRows: number;
+      skippedTables: string[];
+      safetyBackupId: string;
+    }>(
+      `/api/v1/admin/backups/${encodeURIComponent(backupId)}/restore`,
+      { method: 'POST', body: JSON.stringify({ confirmPhrase }) },
+      csrfToken
+    ),
+
+  // Hosting & Failover Control Center
+  adminGetHostingStatus: () =>
+    apiFetch<{
+      defaultPrimaryUrl: string;
+      domainConfig: {
+        primaryUrl: string;
+        apiBaseUrl: string;
+        allowedOrigins: string[];
+        futureCustomDomains: string[];
+        customDomainPurchased: boolean;
+        pagesUrl: string;
+        netlifyUrl: string;
+        vercelUrl: string;
+      };
+      failoverConfig: {
+        checkRetries: number;
+        timeoutMs: number;
+        checkIntervalSeconds: number;
+        maxOutageBeforeFailoverSeconds: number;
+        stabilityPeriodBeforeRecoverySeconds: number;
+        autoFailoverEnabled: boolean;
+        activePlatformKey: string;
+        lastAlertMessage: string;
+        lastAlertAt: string;
+      };
+      platforms: Array<{
+        id: number;
+        platformKey: string;
+        displayName: string;
+        provider: string;
+        role: 'primary' | 'standby';
+        mode: 'full_stack' | 'static_readonly' | 'api_proxy';
+        baseUrl: string;
+        apiBaseUrl: string;
+        healthPath: string;
+        isEnabled: boolean;
+        compatibilityStatus: string;
+        lastDeployStatus: string;
+        lastDeployAt: string | null;
+        lastDeployRef: string;
+        lastDeployUrl: string;
+        lastCheckAt: string | null;
+        lastResponseMs: number | null;
+        lastHealthStatus: string;
+        apiStatus: string;
+        dbStatus: string;
+        storageStatus: string;
+        syncStatus: string;
+        consecutiveFailures: number;
+        consecutiveSuccesses: number;
+        outageStartedAt: string | null;
+        freeTierLimitsEn: string;
+        freeTierLimitsAr: string;
+        notesEn: string;
+        notesAr: string;
+        updatedAt: string;
+      }>;
+      events: Array<{
+        id: number;
+        event_type: string;
+        from_platform: string;
+        to_platform: string;
+        reason: string;
+        downtime_started_at: string | null;
+        recovered_at: string | null;
+        duration_seconds: number | null;
+        actor: string;
+        created_at: string;
+      }>;
+      journal: Array<{
+        id: number;
+        idempotency_key: string;
+        entity_type: string;
+        operation: string;
+        platform_key: string;
+        entity_ref: string;
+        sync_state: string;
+        created_at: string;
+      }>;
+      dataCompatibilityMatrix: Array<{
+        domain: string;
+        labelEn: string;
+        labelAr: string;
+        cloudflareBackend: string;
+        externalPlatformSupport: string;
+        syncMode: string;
+        conflictStrategy: string;
+        recoveryPolicyEn: string;
+        recoveryPolicyAr: string;
+      }>;
+    }>('/api/v1/admin/hosting/status'),
+  adminUpdateDomainConfig: (
+    payload: {
+      primaryUrl?: string;
+      apiBaseUrl?: string;
+      allowedOrigins?: string[];
+      futureCustomDomains?: string[];
+      customDomainPurchased?: boolean;
+      pagesUrl?: string;
+      netlifyUrl?: string;
+      vercelUrl?: string;
+    },
+    csrfToken: string | null
+  ) =>
+    apiFetch<{ ok: boolean; domainConfig: Record<string, unknown> }>(
+      '/api/v1/admin/hosting/domain-config',
+      { method: 'PUT', body: JSON.stringify(payload) },
+      csrfToken
+    ),
+  adminUpdateFailoverConfig: (
+    payload: {
+      checkRetries?: number;
+      timeoutMs?: number;
+      checkIntervalSeconds?: number;
+      maxOutageBeforeFailoverSeconds?: number;
+      stabilityPeriodBeforeRecoverySeconds?: number;
+      autoFailoverEnabled?: boolean;
+    },
+    csrfToken: string | null
+  ) =>
+    apiFetch<{ ok: boolean; failoverConfig: Record<string, unknown> }>(
+      '/api/v1/admin/hosting/failover-config',
+      { method: 'PUT', body: JSON.stringify(payload) },
+      csrfToken
+    ),
+  adminUpdateHostingPlatform: (
+    platformKey: string,
+    payload: {
+      isEnabled?: boolean;
+      baseUrl?: string;
+      apiBaseUrl?: string;
+      lastDeployStatus?: string;
+      lastDeployRef?: string;
+      lastDeployUrl?: string;
+      notesEn?: string;
+      notesAr?: string;
+    },
+    csrfToken: string | null
+  ) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/v1/admin/hosting/platforms/${encodeURIComponent(platformKey)}`,
+      { method: 'PUT', body: JSON.stringify(payload) },
+      csrfToken
+    ),
+  adminCheckHostingPlatform: (platformKey: string, csrfToken: string | null) =>
+    apiFetch<{
+      ok: boolean;
+      outcome: { healthStatus: string; responseMs: number; message: string; apiStatus: string; dbStatus: string; storageStatus: string };
+      transition: { action: string; activePlatformKey: string; alertMessage: string };
+    }>(`/api/v1/admin/hosting/platforms/${encodeURIComponent(platformKey)}/check`, { method: 'POST' }, csrfToken),
+  adminCheckAllHostingPlatforms: (csrfToken: string | null) =>
+    apiFetch<{ ok: boolean; checked: number }>('/api/v1/admin/hosting/check-all', { method: 'POST' }, csrfToken),
+  adminRunHostingOrderDryRun: (csrfToken: string | null) =>
+    apiFetch<{
+      ok: boolean;
+      dryRunOnly: boolean;
+      realOrderCreated: boolean;
+      stockMutated: boolean;
+      message: string;
+      sampleProduct?: { id: number; slug: string; name_en: string; price_piastres: number; stock: number };
+    }>('/api/v1/admin/hosting/test-order-dryrun', { method: 'POST' }, csrfToken),
 };

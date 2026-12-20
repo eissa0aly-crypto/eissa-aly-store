@@ -1,13 +1,41 @@
+import { useEffect, useState } from 'react';
 import { Minus, Plus, Trash2, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { api } from '../services/api';
+import type { ShippingOption } from '../types/store';
 import { formatEGP } from '../utils/money';
 import { SafeImage } from './SafeImage';
 
 export function CartDrawer() {
   const { locale, t, cart, cartOpen, setCartOpen, cartSubtotalPiastres, updateCartQty, removeFromCart, navigate } = useStore();
+  const [shippingOpt, setShippingOpt] = useState<ShippingOption | null>(null);
+
+  useEffect(() => {
+    if (!cartOpen) return;
+    let cancelled = false;
+    api
+      .getShippingOptions('EG')
+      .then((res) => {
+        if (!cancelled) setShippingOpt(res.option || res.options?.[0] || null);
+      })
+      .catch(() => {
+        if (!cancelled) setShippingOpt(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cartOpen]);
+
   if (!cartOpen) return null;
 
-  const estimatedShipping = cartSubtotalPiastres >= 350000 || cartSubtotalPiastres === 0 ? 0 : 9000;
+  const estimatedShipping =
+    cartSubtotalPiastres === 0
+      ? 0
+      : shippingOpt
+        ? shippingOpt.freeThresholdPiastres !== null && cartSubtotalPiastres >= shippingOpt.freeThresholdPiastres
+          ? 0
+          : shippingOpt.feePiastres
+        : 0;
   const totalPiastres = cartSubtotalPiastres + estimatedShipping;
 
   return (

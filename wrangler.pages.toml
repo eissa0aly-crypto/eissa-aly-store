@@ -1,0 +1,11 @@
+# Optional Cloudflare Pages deployment config (Static SPA Standby ONLY).
+# Primary full-stack production runs via `wrangler.toml` on Cloudflare Workers.
+# IMPORTANT: Do NOT connect Cloudflare Git Integration — deploy strictly via GitHub Actions
+# (`.github/workflows/deploy-cloudflare-pages.yml`).
+name = "eissa-aly-optical-pages"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-08-04"
+
+[vars]
+VITE_PRIMARY_SITE_URL = "https://eissa-aly-store.eissa0aly.workers.dev"
+VITE_API_BASE_URL = "https://eissa-aly-store.eissa0aly.workers.dev"

@@ -1,14 +1,25 @@
 import {
+  assignUserRole,
   buildSessionCookie,
   checkRateLimit,
   createServerSession,
   getClientIp,
   getSessionSecret,
+  loadUserRolesAndPermissions,
   requirePermission,
   revokeAllUserSessions,
   revokeSession,
   writeAuditLog,
 } from './auth';
+import { createCloudflareDataAdapter } from './dataAccess/cloudflareAdapter';
+import { handleEnterpriseRoutes } from './enterpriseRoutes';
+import {
+  DEFAULT_DOMAIN_CONFIG,
+  readAllowedOriginsFromKV,
+  syncAllowedOriginsToKV,
+  type DomainConfig,
+} from './hosting';
+import { getDecryptedIntegrationKey, readCachedIntegrationKeyFromKV } from './integrations';
 import {
   readCatalogSnapshotFromKV,
   rebuildCatalogSnapshot,
@@ -51,7 +62,9 @@ import {
   clampInt,
   cleanText,
   escapeSqlLike,
+  isUniqueConstraintError,
   isValidEmail,
+  isValidUsername,
   normalizePhone,
   safeInt,
   safeJsonParse,
@@ -159,22 +172,51 @@ async function handleApi(
       headers: {
         ...baseSecurityHeaders(requestId, corsOrigin),
         'Access-Control-Allow-Methods': 'GET,POST,PUT,PATCH,DELETE,OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type,Authorization,X-CSRF-Token,X-Requested-With,X-Bootstrap-Secret',
+        'Access-Control-Allow-Headers':
+          'Content-Type,Authorization,X-CSRF-Token,X-Requested-With,X-Bootstrap-Secret,Idempotency-Key',
       },
     });
   }
 
   // Health
   if (path === '/api/v1/health' && method === 'GET') {
+    const dbGroq = await getDecryptedIntegrationKey(env.DB, env, 'groq');
+    const groqConfigured = Boolean(dbGroq?.apiKey || (env.GROQ_KEYS && env.GROQ_KEYS.trim().length >= 10));
     return jsonResponse(
       {
         ok: true,
         apiVersion: 'v1',
         currency: 'EGP',
-        groqConfigured: Boolean(env.GROQ_KEYS && env.GROQ_KEYS.trim().length >= 10),
+        groqConfigured,
         requestId,
       },
       200,
+      requestId,
+      corsOrigin
+    );
+  }
+
+  // Deep Health Probe (used by Hosting & Failover Control Center — zero secrets/PII)
+  if (path === '/api/v1/health/deep' && method === 'GET') {
+    const adapter = createCloudflareDataAdapter(env);
+    const probe = await adapter.probeHealth();
+    const ok = probe.db === 'ok' && probe.kv === 'ok' && probe.storage === 'ok' && probe.productsReadable;
+    return jsonResponse(
+      {
+        ok,
+        api: 'ok',
+        db: probe.db,
+        kv: probe.kv,
+        storage: probe.storage,
+        productsReadable: probe.productsReadable,
+        authReady: probe.db === 'ok',
+        platformKey: 'cloudflare_workers',
+        mode: 'full_stack',
+        primaryUrl: DEFAULT_DOMAIN_CONFIG.primaryUrl,
+        timestamp: new Date().toISOString(),
+        requestId,
+      },
+      probe.db === 'down' ? 503 : 200,
       requestId,
       corsOrigin
     );
@@ -184,7 +226,7 @@ async function handleApi(
 
   if (path === '/api/v1/settings' && method === 'GET') {
     const res = await env.DB.prepare(
-      `SELECT key, value_json FROM site_settings WHERE key IN ('contact_social', 'payment_config', 'homepage_banner', 'currency_config')`
+      `SELECT key, value_json FROM site_settings WHERE key IN ('contact_social', 'payment_config', 'homepage_banner', 'currency_config', 'domain_config')`
     ).all<{ key: string; value_json: string }>();
     const settings: Record<string, unknown> = {};
     for (const r of res.results) {
@@ -620,8 +662,15 @@ async function handleApi(
       }>();
 
     if (!promo) return errorResponse('Invalid promo code.', 404, requestId, corsOrigin);
+    const nowIso = new Date().toISOString();
+    if (promo.starts_at && new Date(promo.starts_at).toISOString() > nowIso) {
+      return errorResponse('Promo code is not active yet.', 400, requestId, corsOrigin, 'PROMO_NOT_STARTED');
+    }
+    if (promo.ends_at && new Date(promo.ends_at).toISOString() < nowIso) {
+      return errorResponse('Promo code has expired.', 400, requestId, corsOrigin, 'PROMO_EXPIRED');
+    }
     if (promo.max_uses !== null && promo.used_count >= promo.max_uses) {
-      return errorResponse('Promo code usage limit reached.', 400, requestId, corsOrigin);
+      return errorResponse('Promo code usage limit reached.', 400, requestId, corsOrigin, 'PROMO_EXHAUSTED');
     }
     if (subtotalPiastres < promo.min_subtotal_piastres) {
       return errorResponse(
@@ -665,6 +714,7 @@ async function handleApi(
       notes?: string;
       paymentMethod?: string;
       couponCode?: string;
+      idempotencyKey?: string;
       prescriptionConsent?: boolean;
       items?: Array<{
         productId: number;
@@ -676,6 +726,49 @@ async function handleApi(
     }>(request);
 
     if (!body) return errorResponse('Invalid JSON body.', 400, requestId, corsOrigin);
+    const idempotencyKey = cleanText(request.headers.get('idempotency-key') || body.idempotencyKey, 80);
+    if (idempotencyKey) {
+      const existingOrder = await env.DB.prepare(
+        `SELECT o.id, o.order_number, o.customer_name, o.phone, o.country_code, o.currency,
+                o.subtotal_piastres, o.shipping_piastres, o.discount_piastres, o.total_piastres,
+                o.status, o.prescription_status, o.created_at,
+                p.provider AS payment_method, p.payment_status, p.instructions_note
+         FROM orders o LEFT JOIN payments p ON p.order_id = o.id
+         WHERE o.idempotency_key = ? LIMIT 1`
+      )
+        .bind(idempotencyKey)
+        .first<Record<string, unknown>>();
+      if (existingOrder) {
+        return jsonResponse(
+          {
+            ok: true,
+            duplicatePrevented: true,
+            order: {
+              id: existingOrder.id,
+              orderNumber: existingOrder.order_number,
+              customerName: existingOrder.customer_name,
+              phone: existingOrder.phone,
+              countryCode: existingOrder.country_code,
+              currency: existingOrder.currency,
+              subtotalPiastres: existingOrder.subtotal_piastres,
+              shippingPiastres: existingOrder.shipping_piastres,
+              discountPiastres: existingOrder.discount_piastres,
+              totalPiastres: existingOrder.total_piastres,
+              status: existingOrder.status,
+              paymentStatus: existingOrder.payment_status,
+              paymentMethod: existingOrder.payment_method,
+              paymentInstructions: existingOrder.instructions_note,
+              prescriptionStatus: existingOrder.prescription_status,
+              createdAt: existingOrder.created_at,
+            },
+          },
+          200,
+          requestId,
+          corsOrigin
+        );
+      }
+    }
+
     const customerName = cleanText(body.customerName, 120);
     const phone = normalizePhone(cleanText(body.phone, 30));
     const email = cleanText(body.email, 160);
@@ -709,11 +802,21 @@ async function handleApi(
       );
     }
 
-    // Payment provider check (only COD & Manual Bank Transfer active initially)
+    // Payment provider check (only COD & Manual Bank Transfer active initially, respecting site_settings)
+    const paySettingRowEarly = await env.DB.prepare(
+      `SELECT value_json FROM site_settings WHERE key = 'payment_config' LIMIT 1`
+    ).first<{ value_json: string }>();
+    const payCfgEarly = safeJsonParse<{ codEnabled?: boolean; bankTransferEnabled?: boolean; instructionsEn?: string }>(
+      paySettingRowEarly?.value_json,
+      {}
+    );
     const provider = getPaymentProvider(paymentMethod);
-    if (!provider.isAvailable(env) || paymentMethod === 'paymob') {
+    const methodDisabled =
+      (paymentMethod === 'cod' && payCfgEarly.codEnabled === false) ||
+      (paymentMethod === 'bank_transfer' && payCfgEarly.bankTransferEnabled === false);
+    if (!provider.isAvailable(env) || paymentMethod === 'paymob' || methodDisabled) {
       return errorResponse(
-        'Selected payment method is not currently available. Use Cash on Delivery or Manual Bank Transfer.',
+        'Selected payment method is not currently available.',
         400,
         requestId,
         corsOrigin,
@@ -769,21 +872,36 @@ async function handleApi(
       let sku = '';
       let variantLabel = cleanText(item.variantLabel, 120);
 
-      if (item.variantId) {
+      if (item.variantId !== undefined && item.variantId !== null && item.variantId !== 0) {
+        const requestedVid = safeInt(item.variantId, -1);
         const vRow = await env.DB.prepare(
-          `SELECT id, sku, color, size, price_piastres, stock FROM product_variants WHERE id = ? AND product_id = ? LIMIT 1`
+          `SELECT id, sku, color, size, price_piastres, stock, is_active FROM product_variants WHERE id = ? AND product_id = ? LIMIT 1`
         )
-          .bind(safeInt(item.variantId, 0), prod.id)
-          .first<{ id: number; sku: string; color: string; size: string; price_piastres: number; stock: number }>();
-        if (vRow) {
-          variantId = vRow.id;
-          sku = vRow.sku;
-          unitPricePiastres = vRow.price_piastres;
-          if (!variantLabel) variantLabel = [vRow.color, vRow.size].filter(Boolean).join(' / ');
+          .bind(requestedVid, prod.id)
+          .first<{ id: number; sku: string; color: string; size: string; price_piastres: number; stock: number; is_active?: number }>();
+        if (!vRow || vRow.is_active === 0) {
+          return errorResponse(
+            `Selected variant #${item.variantId} is invalid or unavailable for "${prod.name_en}".`,
+            400,
+            requestId,
+            corsOrigin,
+            'INVALID_VARIANT'
+          );
         }
-      }
-
-      if (prod.product_type !== 'prescription_lens' && prod.stock < qty) {
+        if (prod.product_type !== 'prescription_lens' && vRow.stock < qty) {
+          return errorResponse(
+            `Insufficient stock for variant "${vRow.sku}". Only ${vRow.stock} left.`,
+            409,
+            requestId,
+            corsOrigin,
+            'OUT_OF_STOCK'
+          );
+        }
+        variantId = vRow.id;
+        sku = vRow.sku;
+        unitPricePiastres = vRow.price_piastres;
+        if (!variantLabel) variantLabel = [vRow.color, vRow.size].filter(Boolean).join(' / ');
+      } else if (prod.product_type !== 'prescription_lens' && prod.stock < qty) {
         return errorResponse(
           `Insufficient stock for "${prod.name_en}". Only ${prod.stock} left.`,
           409,
@@ -840,13 +958,15 @@ async function handleApi(
       );
     }
 
-    // Validate promotion server-side
+    // Validate promotion server-side (strict: rejects invalid/expired/ineligible coupon codes!)
     let discountPiastres = 0;
     let appliedCoupon = '';
     let promoId: number | null = null;
+    let promoHasMaxUses = false;
     if (couponCode) {
       const promo = await env.DB.prepare(
-        `SELECT id, code, discount_type, discount_value, min_subtotal_piastres, max_uses, used_count
+        `SELECT id, code, discount_type, discount_value, min_subtotal_piastres, max_uses, used_count,
+                max_uses_per_customer, starts_at, ends_at
          FROM promotions WHERE code = ? AND is_active = 1 LIMIT 1`
       )
         .bind(couponCode)
@@ -858,16 +978,46 @@ async function handleApi(
           min_subtotal_piastres: number;
           max_uses: number | null;
           used_count: number;
+          max_uses_per_customer: number | null;
+          starts_at: string | null;
+          ends_at: string | null;
         }>();
-      if (
-        promo &&
-        subtotalPiastres >= promo.min_subtotal_piastres &&
-        (promo.max_uses === null || promo.used_count < promo.max_uses)
-      ) {
-        discountPiastres = computeDiscountPiastres(subtotalPiastres, promo.discount_type, promo.discount_value);
-        appliedCoupon = promo.code;
-        promoId = promo.id;
+      if (!promo) {
+        return errorResponse('Invalid or inactive promo code.', 400, requestId, corsOrigin, 'INVALID_COUPON');
       }
+      const nowIso = new Date().toISOString();
+      if (promo.starts_at && new Date(promo.starts_at).toISOString() > nowIso) {
+        return errorResponse('Promo code is not active yet.', 400, requestId, corsOrigin, 'PROMO_NOT_STARTED');
+      }
+      if (promo.ends_at && new Date(promo.ends_at).toISOString() < nowIso) {
+        return errorResponse('Promo code has expired.', 400, requestId, corsOrigin, 'PROMO_EXPIRED');
+      }
+      if (subtotalPiastres < promo.min_subtotal_piastres) {
+        return errorResponse(
+          `Minimum subtotal of EGP ${(promo.min_subtotal_piastres / 100).toFixed(0)} required for this coupon.`,
+          400,
+          requestId,
+          corsOrigin,
+          'PROMO_MIN_SUBTOTAL'
+        );
+      }
+      if (promo.max_uses !== null && promo.used_count >= promo.max_uses) {
+        return errorResponse('Promo code usage limit reached.', 409, requestId, corsOrigin, 'PROMO_EXHAUSTED');
+      }
+      if (promo.max_uses_per_customer !== null && promo.max_uses_per_customer > 0) {
+        const custRedemptions = await env.DB.prepare(
+          `SELECT COUNT(*) AS cnt FROM promotion_redemptions WHERE promotion_id = ? AND customer_phone = ?`
+        )
+          .bind(promo.id, phone)
+          .first<{ cnt: number }>();
+        if ((custRedemptions?.cnt ?? 0) >= promo.max_uses_per_customer) {
+          return errorResponse('You have already reached the usage limit for this coupon.', 409, requestId, corsOrigin, 'PROMO_CUSTOMER_LIMIT');
+        }
+      }
+      discountPiastres = computeDiscountPiastres(subtotalPiastres, promo.discount_type, promo.discount_value);
+      appliedCoupon = promo.code;
+      promoId = promo.id;
+      promoHasMaxUses = promo.max_uses !== null;
     }
 
     const afterDiscount = Math.max(0, subtotalPiastres - discountPiastres);
@@ -878,8 +1028,21 @@ async function handleApi(
     );
     const totalPiastres = afterDiscount + shippingPiastres;
 
-    // Atomic conditional stock decrements with compensation rollback on race failure
+    // Atomic conditional stock decrements with compensation rollback (products + variants)
     const decremented: Array<{ productId: number; variantId: number | null; quantity: number; prevStock: number }> = [];
+    const rollbackDecrements = async () => {
+      for (const prev of decremented) {
+        await env.DB.prepare(`UPDATE products SET stock = stock + ? WHERE id = ?`)
+          .bind(prev.quantity, prev.productId)
+          .run();
+        if (prev.variantId) {
+          await env.DB.prepare(`UPDATE product_variants SET stock = stock + ? WHERE id = ?`)
+            .bind(prev.quantity, prev.variantId)
+            .run();
+        }
+      }
+    };
+
     for (const item of resolvedItems) {
       if (item.productType === 'prescription_lens') continue;
       const before = await env.DB.prepare(`SELECT stock FROM products WHERE id = ? LIMIT 1`)
@@ -894,16 +1057,7 @@ async function handleApi(
         .run();
 
       if ((upd.meta?.changes ?? 0) === 0) {
-        for (const prev of decremented) {
-          await env.DB.prepare(`UPDATE products SET stock = stock + ? WHERE id = ?`)
-            .bind(prev.quantity, prev.productId)
-            .run();
-          if (prev.variantId) {
-            await env.DB.prepare(`UPDATE product_variants SET stock = stock + ? WHERE id = ?`)
-              .bind(prev.quantity, prev.variantId)
-              .run();
-          }
-        }
+        await rollbackDecrements();
         return errorResponse(
           `Stock depleted while completing order for "${item.nameEn}".`,
           409,
@@ -914,11 +1068,25 @@ async function handleApi(
       }
 
       if (item.variantId) {
-        await env.DB.prepare(
+        const vUpd = await env.DB.prepare(
           `UPDATE product_variants SET stock = stock - ? WHERE id = ? AND stock >= ?`
         )
           .bind(item.quantity, item.variantId, item.quantity)
           .run();
+        if ((vUpd.meta?.changes ?? 0) === 0) {
+          // Restore product stock we just decremented and any previous items
+          await env.DB.prepare(`UPDATE products SET stock = stock + ? WHERE id = ?`)
+            .bind(item.quantity, item.productId)
+            .run();
+          await rollbackDecrements();
+          return errorResponse(
+            `Variant stock depleted while completing order for "${item.nameEn}".`,
+            409,
+            requestId,
+            corsOrigin,
+            'VARIANT_OVERSELL_PREVENTED'
+          );
+        }
       }
       decremented.push({
         productId: item.productId,
@@ -926,6 +1094,23 @@ async function handleApi(
         quantity: item.quantity,
         prevStock: before?.stock ?? 0,
       });
+    }
+
+    // Atomically reserve coupon usage before finalizing order
+    if (promoId) {
+      const pUpd = promoHasMaxUses
+        ? await env.DB.prepare(
+            `UPDATE promotions SET used_count = used_count + 1 WHERE id = ? AND used_count < max_uses`
+          )
+            .bind(promoId)
+            .run()
+        : await env.DB.prepare(`UPDATE promotions SET used_count = used_count + 1 WHERE id = ?`)
+            .bind(promoId)
+            .run();
+      if ((pUpd.meta?.changes ?? 0) === 0) {
+        await rollbackDecrements();
+        return errorResponse('Promo code usage limit reached.', 409, requestId, corsOrigin, 'PROMO_EXHAUSTED');
+      }
     }
 
     // Create customer record
@@ -954,8 +1139,8 @@ async function handleApi(
          order_number, customer_id, customer_name, phone, email, country_code, shipping_zone_id,
          address_json, prescription_json, prescription_consent, prescription_status,
          subtotal_piastres, shipping_piastres, discount_piastres, tax_piastres, total_piastres,
-         currency, coupon_code, status, notes
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'EGP', ?, 'pending', ?)`
+         currency, coupon_code, status, notes, idempotency_key
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'EGP', ?, 'pending', ?, ?)`
     )
       .bind(
         orderNumber,
@@ -974,16 +1159,19 @@ async function handleApi(
         discountPiastres,
         totalPiastres,
         appliedCoupon,
-        notes
+        notes,
+        idempotencyKey || null
       )
       .run();
     const orderId = Number(orderIns.meta?.last_row_id ?? 0);
-
-    // Fetch configurable bank transfer note
-    const paySettingRow = await env.DB.prepare(
-      `SELECT value_json FROM site_settings WHERE key = 'payment_config' LIMIT 1`
-    ).first<{ value_json: string }>();
-    const payCfg = safeJsonParse<{ instructionsEn?: string }>(paySettingRow?.value_json, {});
+    await createCloudflareDataAdapter(env).orders.recordOperation({
+      idempotencyKey: idempotencyKey || `order:${orderNumber}`,
+      entityType: 'order',
+      operation: 'order.create',
+      platformKey: 'cloudflare_workers',
+      entityRef: orderNumber,
+      syncState: 'committed',
+    });
 
     const paymentInit = await provider.initiate(
       {
@@ -995,7 +1183,7 @@ async function handleApi(
         email,
       },
       env,
-      payCfg.instructionsEn
+      payCfgEarly.instructionsEn
     );
 
     const followUpStmts: D1PreparedStatement[] = [
@@ -1032,9 +1220,18 @@ async function handleApi(
       ),
     ];
 
+    // Link all uploaded prescription files to this order
+    for (const it of resolvedItems) {
+      const uploadId = it.prescription ? cleanText((it.prescription as { uploadId?: string }).uploadId, 60) : '';
+      if (uploadId) {
+        followUpStmts.push(
+          env.DB.prepare(`UPDATE prescription_upload_metadata SET order_id = ? WHERE id = ?`).bind(orderId, uploadId)
+        );
+      }
+    }
+
     if (promoId) {
       followUpStmts.push(
-        env.DB.prepare(`UPDATE promotions SET used_count = used_count + 1 WHERE id = ?`).bind(promoId),
         env.DB.prepare(
           `INSERT INTO promotion_redemptions (promotion_id, order_id, customer_phone, discount_piastres) VALUES (?, ?, ?, ?)`
         ).bind(promoId, orderId, phone, discountPiastres)
@@ -1144,10 +1341,13 @@ async function handleApi(
     const preferredLang: 'ar' | 'en' = body.lang === 'ar' ? 'ar' : 'en';
 
     const snapshot = await readCatalogSnapshotFromKV(env.CATALOG_CACHE);
+    const kvGroq = await readCachedIntegrationKeyFromKV(env.CATALOG_CACHE, env, 'groq');
+    const resolvedGroqKeys = kvGroq?.apiKey || env.GROQ_KEYS;
+
     if (!snapshot) {
       return jsonResponse(
         {
-          configured: Boolean(env.GROQ_KEYS && env.GROQ_KEYS.trim().length >= 10),
+          configured: Boolean(resolvedGroqKeys && resolvedGroqKeys.trim().length >= 10),
           language: preferredLang,
           errorCode: 'CACHE_UNAVAILABLE',
           recommendedProducts: [],
@@ -1167,7 +1367,7 @@ async function handleApi(
       history: Array.isArray(body.history) ? body.history : [],
       preferredLang,
       snapshot,
-      groqKeysRaw: env.GROQ_KEYS,
+      groqKeysRaw: resolvedGroqKeys,
       kv: env.CATALOG_CACHE,
     });
     return jsonResponse(result, 200, requestId, corsOrigin);
@@ -1180,10 +1380,13 @@ async function handleApi(
       `SELECT COUNT(*) AS cnt FROM user_roles ur JOIN roles r ON ur.role_id = r.id WHERE r.name = 'owner'`
     ).first<{ cnt: number }>();
     const hasOwner = (ownerRow?.cnt ?? 0) > 0;
+    const bootstrapConfigured = Boolean(env.BOOTSTRAP_SECRET && env.BOOTSTRAP_SECRET.trim().length >= 16);
+    const previewClaimAllowed = !hasOwner && !bootstrapConfigured && env.ENVIRONMENT === 'preview';
     return jsonResponse(
       {
         hasOwner,
-        bootstrapConfigured: Boolean(env.BOOTSTRAP_SECRET && env.BOOTSTRAP_SECRET.trim().length >= 16),
+        bootstrapConfigured,
+        previewClaimAllowed,
       },
       200,
       requestId,
@@ -1202,7 +1405,8 @@ async function handleApi(
       return errorResponse('Too many attempts.', 429, requestId, corsOrigin);
     }
     const configuredSecret = (env.BOOTSTRAP_SECRET || '').trim();
-    if (configuredSecret.length < 16) {
+    const isPreviewOneTimeClaim = configuredSecret.length < 16 && env.ENVIRONMENT === 'preview';
+    if (configuredSecret.length < 16 && !isPreviewOneTimeClaim) {
       return errorResponse(
         'Owner bootstrap secret is not configured on the server. Set BOOTSTRAP_SECRET or provision via Wrangler CLI.',
         403,
@@ -1230,59 +1434,76 @@ async function handleApi(
       username?: string;
       fullName?: string;
       password?: string;
+      requirePasswordRotation?: boolean;
+      mustRotatePassword?: boolean;
     }>(request);
     if (!body) return errorResponse('Invalid JSON body.', 400, requestId, corsOrigin);
 
-    const suppliedSecret = request.headers.get('x-bootstrap-secret') || cleanText(body.bootstrapSecret, 256);
-    if (!suppliedSecret || !timingSafeEqual(suppliedSecret, configuredSecret)) {
-      return errorResponse('Invalid bootstrap secret.', 403, requestId, corsOrigin, 'INVALID_BOOTSTRAP_SECRET');
+    if (!isPreviewOneTimeClaim) {
+      const suppliedSecret = request.headers.get('x-bootstrap-secret') || cleanText(body.bootstrapSecret, 256);
+      if (!suppliedSecret || !timingSafeEqual(suppliedSecret, configuredSecret)) {
+        return errorResponse('Invalid bootstrap secret.', 403, requestId, corsOrigin, 'INVALID_BOOTSTRAP_SECRET');
+      }
     }
 
-    const email = cleanText(body.email, 160).toLowerCase();
-    const username = cleanText(body.username, 60) || email.split('@')[0] || 'owner';
+    const rawUsername = cleanText(body.username, 60).toLowerCase() || (cleanText(body.email, 160).split('@')[0] || 'admin').toLowerCase();
+    if (!isValidUsername(rawUsername)) {
+      return errorResponse('Username must be 3–40 characters (letters, numbers, ., _, -).', 400, requestId, corsOrigin);
+    }
+    const rawEmail = cleanText(body.email, 160).toLowerCase();
+    if (rawEmail && !isValidEmail(rawEmail)) {
+      return errorResponse('Invalid optional email format.', 400, requestId, corsOrigin);
+    }
+    // Keep UNIQUE NOT NULL column satisfied when email is omitted
+    const storedEmail = rawEmail || `${rawUsername}@internal.eissa-aly.local`;
     const fullName = cleanText(body.fullName, 120) || 'Store Owner';
     const password = typeof body.password === 'string' ? body.password : '';
-    if (!isValidEmail(email) || password.length < 10 || password.length > 128) {
-      return errorResponse('Valid email and password (min 10 chars) are required.', 400, requestId, corsOrigin);
+    if (password.length < 10 || password.length > 128) {
+      return errorResponse('Password must be between 10 and 128 characters.', 400, requestId, corsOrigin);
     }
 
+    const mustRotate = body.requirePasswordRotation === true || body.mustRotatePassword === true ? 1 : 0;
     const passwordHash = await hashPassword(password);
-    const ins = await env.DB.prepare(
-      `INSERT INTO users (email, username, full_name, password_hash, is_active) VALUES (?, ?, ?, ?, 1)`
-    )
-      .bind(email, username, fullName, passwordHash)
-      .run();
-    const userId = Number(ins.meta?.last_row_id ?? 0);
+    let userId = 0;
+    try {
+      const ins = await env.DB.prepare(
+        `INSERT INTO users (email, username, full_name, password_hash, is_active, must_rotate_password) VALUES (?, ?, ?, ?, 1, ?)`
+      )
+        .bind(storedEmail, rawUsername, fullName, passwordHash, mustRotate)
+        .run();
+      userId = Number(ins.meta?.last_row_id ?? 0);
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        return errorResponse('Username or email already exists.', 409, requestId, corsOrigin, 'DUPLICATE_USER');
+      }
+      throw err;
+    }
 
-    await env.DB.prepare(
-      `INSERT INTO user_roles (user_id, role_id) SELECT ?, id FROM roles WHERE name = 'owner'`
-    )
-      .bind(userId)
-      .run();
+    // Re-check owner count immediately after insert to guard against concurrent bootstrap races
+    const postOwnerCheck = await env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM user_roles ur JOIN roles r ON ur.role_id = r.id WHERE r.name = 'owner'`
+    ).first<{ cnt: number }>();
+    if ((postOwnerCheck?.cnt ?? 0) > 0) {
+      await env.DB.prepare(`DELETE FROM users WHERE id = ?`).bind(userId).run();
+      return errorResponse('Bootstrap is permanently disabled because an owner account already exists.', 409, requestId, corsOrigin, 'ALREADY_BOOTSTRAPPED');
+    }
 
-    await writeAuditLog(env.DB, { id: userId, email }, 'owner.bootstrap', 'user', userId, { username }, requestId);
+    await assignUserRole(env.DB, userId, 'owner');
+    await writeAuditLog(env.DB, { id: userId, email: rawUsername }, 'owner.bootstrap', 'user', userId, { username: rawUsername }, requestId);
     const sess = await createServerSession(env, userId, request);
-
-    const permsRes = await env.DB.prepare(
-      `SELECT DISTINCT p.code
-       FROM user_roles ur
-       JOIN role_permissions rp ON ur.role_id = rp.role_id
-       JOIN permissions p ON rp.permission_id = p.id
-       WHERE ur.user_id = ?`
-    )
-      .bind(userId)
-      .all<{ code: string }>();
+    const { roles, permissions } = await loadUserRolesAndPermissions(env.DB, userId);
 
     return jsonResponse(
       {
         ok: true,
         user: {
           id: userId,
-          email,
-          username,
+          email: rawEmail,
+          username: rawUsername,
           fullName,
-          roles: ['owner'],
-          permissions: permsRes.results.map((p) => p.code),
+          mustRotatePassword: Boolean(mustRotate),
+          roles,
+          permissions,
         },
         csrfToken: sess.csrfToken,
       },
@@ -1301,15 +1522,15 @@ async function handleApi(
       request
     );
     if (!body) return errorResponse('Invalid JSON body.', 400, requestId, corsOrigin);
-    const identifier = cleanText(body.identifier || body.email || body.username, 160).toLowerCase();
+    const identifier = cleanText(body.username || body.identifier || body.email, 160).toLowerCase();
     const password = typeof body.password === 'string' ? body.password : '';
     if (!identifier || !password) {
-      return errorResponse('Credentials are required.', 400, requestId, corsOrigin);
+      return errorResponse('Invalid username or password.', 400, requestId, corsOrigin);
     }
 
     const user = await env.DB.prepare(
-      `SELECT id, email, username, full_name, password_hash, is_active
-       FROM users WHERE LOWER(email) = ? OR LOWER(username) = ? LIMIT 1`
+      `SELECT id, email, username, full_name, password_hash, is_active, must_rotate_password
+       FROM users WHERE LOWER(username) = ? OR LOWER(email) = ? LIMIT 1`
     )
       .bind(identifier, identifier)
       .first<{
@@ -1319,41 +1540,29 @@ async function handleApi(
         full_name: string;
         password_hash: string;
         is_active: number;
+        must_rotate_password: number;
       }>();
 
+    // Generic error message so username existence is never leaked
     if (!user || !user.is_active || !(await verifyPassword(password, user.password_hash))) {
-      return errorResponse('Invalid email/username or password.', 401, requestId, corsOrigin, 'INVALID_CREDENTIALS');
+      return errorResponse('Invalid username or password.', 401, requestId, corsOrigin, 'INVALID_CREDENTIALS');
     }
 
     const sess = await createServerSession(env, user.id, request);
-    const rolesRes = await env.DB.prepare(
-      `SELECT r.name FROM user_roles ur JOIN roles r ON ur.role_id = r.id WHERE ur.user_id = ?`
-    )
-      .bind(user.id)
-      .all<{ name: string }>();
-
-    const permsRes = await env.DB.prepare(
-      `SELECT DISTINCT p.code
-       FROM user_roles ur
-       JOIN role_permissions rp ON ur.role_id = rp.role_id
-       JOIN permissions p ON rp.permission_id = p.id
-       WHERE ur.user_id = ?`
-    )
-      .bind(user.id)
-      .all<{ code: string }>();
-
-    await writeAuditLog(env.DB, { id: user.id, email: user.email }, 'auth.login', 'session', sess.sessionId, {}, requestId);
+    const { roles, permissions } = await loadUserRolesAndPermissions(env.DB, user.id);
+    await writeAuditLog(env.DB, { id: user.id, email: user.username }, 'auth.login', 'session', sess.sessionId, {}, requestId);
 
     return jsonResponse(
       {
         ok: true,
         user: {
           id: user.id,
-          email: user.email,
+          email: user.email.endsWith('@internal.eissa-aly.local') ? '' : user.email,
           username: user.username,
           fullName: user.full_name,
-          roles: rolesRes.results.map((r) => r.name),
-          permissions: permsRes.results.map((p) => p.code),
+          mustRotatePassword: Boolean(user.must_rotate_password),
+          roles,
+          permissions,
         },
         csrfToken: sess.csrfToken,
       },
@@ -1386,9 +1595,10 @@ async function handleApi(
       {
         user: {
           id: auth.id,
-          email: auth.email,
+          email: auth.email.endsWith('@internal.eissa-aly.local') ? '' : auth.email,
           username: auth.username,
           fullName: auth.fullName,
+          mustRotatePassword: auth.mustRotatePassword,
           roles: auth.roles,
           permissions: auth.permissions,
         },
@@ -1398,6 +1608,75 @@ async function handleApi(
       requestId,
       corsOrigin
     );
+  }
+
+  if (path === '/api/v1/admin/change-password' && method === 'POST') {
+    const auth = await requirePermission(request, env, null, requestId, corsOrigin);
+    if (auth instanceof Response) return auth;
+    const body = await readJsonBody<{ currentPassword?: string; newPassword?: string }>(request);
+    if (!body) return errorResponse('Invalid JSON body.', 400, requestId, corsOrigin);
+    const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+    if (!currentPassword || newPassword.length < 10 || newPassword.length > 128) {
+      return errorResponse('Current password and a new password (10–128 chars) are required.', 400, requestId, corsOrigin);
+    }
+    if (currentPassword === newPassword) {
+      return errorResponse('New password must be different from current password.', 400, requestId, corsOrigin);
+    }
+    const row = await env.DB.prepare(`SELECT password_hash FROM users WHERE id = ? LIMIT 1`)
+      .bind(auth.id)
+      .first<{ password_hash: string }>();
+    if (!row || !(await verifyPassword(currentPassword, row.password_hash))) {
+      return errorResponse('Current password is incorrect.', 403, requestId, corsOrigin, 'INVALID_CURRENT_PASSWORD');
+    }
+    const nextHash = await hashPassword(newPassword);
+    await env.DB.prepare(
+      `UPDATE users SET password_hash = ?, must_rotate_password = 0, updated_at = datetime('now') WHERE id = ?`
+    )
+      .bind(nextHash, auth.id)
+      .run();
+    // Revoke ALL prior sessions and issue a fresh session
+    await revokeAllUserSessions(env.DB, auth.id);
+    const sess = await createServerSession(env, auth.id, request);
+    await writeAuditLog(env.DB, auth, 'auth.password_changed', 'user', auth.id, {}, requestId);
+    return jsonResponse(
+      { ok: true, csrfToken: sess.csrfToken, mustRotatePassword: false },
+      200,
+      requestId,
+      corsOrigin,
+      { 'Set-Cookie': sess.cookie }
+    );
+  }
+
+  if (path === '/api/v1/admin/update-profile' && method === 'POST') {
+    const auth = await requirePermission(request, env, null, requestId, corsOrigin);
+    if (auth instanceof Response) return auth;
+    const body = await readJsonBody<{ username?: string; fullName?: string; email?: string }>(request);
+    if (!body) return errorResponse('Invalid JSON body.', 400, requestId, corsOrigin);
+    const nextUsername = body.username !== undefined ? cleanText(body.username, 60).toLowerCase() : auth.username;
+    if (!isValidUsername(nextUsername)) {
+      return errorResponse('Username must be 3–40 characters (letters, numbers, ., _, -).', 400, requestId, corsOrigin);
+    }
+    const nextFullName = body.fullName !== undefined ? cleanText(body.fullName, 120) : auth.fullName;
+    const rawEmail = body.email !== undefined ? cleanText(body.email, 160).toLowerCase() : auth.email;
+    if (rawEmail && !rawEmail.endsWith('@internal.eissa-aly.local') && !isValidEmail(rawEmail)) {
+      return errorResponse('Invalid optional email format.', 400, requestId, corsOrigin);
+    }
+    const storedEmail = rawEmail || `${nextUsername}@internal.eissa-aly.local`;
+    try {
+      await env.DB.prepare(
+        `UPDATE users SET username = ?, full_name = ?, email = ?, updated_at = datetime('now') WHERE id = ?`
+      )
+        .bind(nextUsername, nextFullName, storedEmail, auth.id)
+        .run();
+      await writeAuditLog(env.DB, auth, 'auth.profile_updated', 'user', auth.id, { username: nextUsername }, requestId);
+      return jsonResponse({ ok: true, username: nextUsername, fullName: nextFullName }, 200, requestId, corsOrigin);
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        return errorResponse('Username or email is already taken.', 409, requestId, corsOrigin, 'DUPLICATE_USER');
+      }
+      throw err;
+    }
   }
 
   // -------------------- PROTECTED ADMIN RBAC ROUTES --------------------
@@ -1518,23 +1797,27 @@ async function handleApi(
     const slug = `${slugify(nameEn) || 'product'}-${Math.floor(Math.random() * 900 + 100)}`;
     const imageUrl = sanitizeImageUrl(body.image_url) || '/src/assets/images/cat_sunglasses_editorial_1797626936410.jpg';
     const gender = body.gender === 'men' || body.gender === 'women' ? body.gender : 'unisex';
+    const costPiastres = body.cost_piastres ? Math.max(0, safeInt(body.cost_piastres, 0)) : null;
 
     const ins = await env.DB.prepare(
       `INSERT INTO products (
-         slug, name_ar, name_en, description_ar, description_en, price_piastres, compare_at_piastres,
+         slug, sku, name_ar, name_en, description_ar, description_en, price_piastres, compare_at_piastres, cost_piastres,
          category_id, brand_id, image_url, product_type, frame_shape, frame_material, frame_color,
          frame_size, lens_color, gender, uv_protection, polarized, lens_type, stock,
-         is_featured, is_new, is_bestseller, is_active, is_demo
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
+         is_featured, is_new, is_bestseller, is_active, is_demo,
+         seo_title_en, seo_title_ar, seo_description_en, seo_description_ar
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
     )
       .bind(
         slug,
+        cleanText(body.sku, 80),
         nameAr,
         nameEn,
         cleanText(body.description_ar, 1200),
         cleanText(body.description_en, 1200),
         pricePiastres,
         compareAtPiastres && compareAtPiastres > 0 ? compareAtPiastres : null,
+        costPiastres,
         categoryId,
         brandId,
         imageUrl,
@@ -1552,7 +1835,11 @@ async function handleApi(
         body.is_featured ? 1 : 0,
         body.is_new ? 1 : 0,
         body.is_bestseller ? 1 : 0,
-        body.is_active === false ? 0 : 1
+        body.is_active === false ? 0 : 1,
+        cleanText(body.seo_title_en, 160),
+        cleanText(body.seo_title_ar, 160),
+        cleanText(body.seo_description_en, 320),
+        cleanText(body.seo_description_ar, 320)
       )
       .run();
 
@@ -1588,22 +1875,31 @@ async function handleApi(
     }
 
     const imageUrl = sanitizeImageUrl(body.image_url) || existing.image_url;
+    const gender = body.gender === 'men' || body.gender === 'women' ? body.gender : 'unisex';
+    const costPiastres =
+      body.cost_piastres !== undefined && body.cost_piastres !== null && body.cost_piastres !== ''
+        ? Math.max(0, safeInt(body.cost_piastres, 0))
+        : null;
     await env.DB.prepare(
       `UPDATE products SET
-         name_ar = ?, name_en = ?, description_ar = ?, description_en = ?,
-         price_piastres = ?, compare_at_piastres = ?, category_id = ?, brand_id = ?,
+         sku = ?, name_ar = ?, name_en = ?, description_ar = ?, description_en = ?,
+         price_piastres = ?, compare_at_piastres = ?, cost_piastres = ?, category_id = ?, brand_id = ?,
          image_url = ?, product_type = ?, frame_shape = ?, frame_material = ?,
-         frame_color = ?, frame_size = ?, lens_color = ?, uv_protection = ?,
-         polarized = ?, lens_type = ?, stock = ?, is_active = ?, updated_at = datetime('now')
+         frame_color = ?, frame_size = ?, lens_color = ?, gender = ?, uv_protection = ?,
+         polarized = ?, lens_type = ?, stock = ?, is_featured = ?, is_new = ?, is_bestseller = ?,
+         seo_title_en = ?, seo_title_ar = ?, seo_description_en = ?, seo_description_ar = ?,
+         is_active = ?, updated_at = datetime('now')
        WHERE id = ?`
     )
       .bind(
+        cleanText(body.sku, 80),
         nameAr,
         nameEn,
         cleanText(body.description_ar, 1200),
         cleanText(body.description_en, 1200),
         pricePiastres,
         compareAtPiastres && compareAtPiastres > 0 ? compareAtPiastres : null,
+        costPiastres,
         categoryId,
         brandId,
         imageUrl,
@@ -1613,10 +1909,18 @@ async function handleApi(
         cleanText(body.frame_color, 60),
         cleanText(body.frame_size, 40),
         cleanText(body.lens_color, 60),
+        gender,
         cleanText(body.uv_protection, 60),
         body.polarized ? 1 : 0,
         cleanText(body.lens_type, 60),
         stock,
+        body.is_featured ? 1 : 0,
+        body.is_new ? 1 : 0,
+        body.is_bestseller ? 1 : 0,
+        cleanText(body.seo_title_en, 160),
+        cleanText(body.seo_title_ar, 160),
+        cleanText(body.seo_description_en, 320),
+        cleanText(body.seo_description_ar, 320),
         body.is_active === false ? 0 : 1,
         id
       )
@@ -1695,27 +1999,34 @@ async function handleApi(
     if (!nameEn || !nameAr) return errorResponse('Arabic and English names required.', 400, requestId, corsOrigin);
     const slug = slugify(nameEn) || `brand-${Date.now()}`;
     const order = Math.max(2, safeInt(body.display_order, 20));
-    const ins = await env.DB.prepare(
-      `INSERT INTO brands (name_ar, name_en, slug, logo_url, description_ar, description_en, brand_type, is_active, show_in_marquee, display_order)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-      .bind(
-        nameAr,
-        nameEn,
-        slug,
-        sanitizeImageUrl(body.logo_url),
-        cleanText(body.description_ar, 600),
-        cleanText(body.description_en, 600),
-        body.brand_type === 'private_label' ? 'private_label' : 'international',
-        body.is_active === false ? 0 : 1,
-        body.show_in_marquee === false ? 0 : 1,
-        order
+    try {
+      const ins = await env.DB.prepare(
+        `INSERT INTO brands (name_ar, name_en, slug, logo_url, description_ar, description_en, brand_type, is_active, show_in_marquee, display_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .run();
-    const id = Number(ins.meta?.last_row_id ?? 0);
-    await writeAuditLog(env.DB, auth, 'brand.create', 'brand', id, { nameEn }, requestId);
-    scheduleCatalogRefresh(env.DB, env.CATALOG_CACHE, ctx);
-    return jsonResponse({ ok: true, id, slug }, 201, requestId, corsOrigin);
+        .bind(
+          nameAr,
+          nameEn,
+          slug,
+          sanitizeImageUrl(body.logo_url),
+          cleanText(body.description_ar, 600),
+          cleanText(body.description_en, 600),
+          body.brand_type === 'private_label' ? 'private_label' : 'international',
+          body.is_active === false ? 0 : 1,
+          body.show_in_marquee === false ? 0 : 1,
+          order
+        )
+        .run();
+      const id = Number(ins.meta?.last_row_id ?? 0);
+      await writeAuditLog(env.DB, auth, 'brand.create', 'brand', id, { nameEn }, requestId);
+      scheduleCatalogRefresh(env.DB, env.CATALOG_CACHE, ctx);
+      return jsonResponse({ ok: true, id, slug }, 201, requestId, corsOrigin);
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        return errorResponse('A brand with this slug already exists.', 409, requestId, corsOrigin, 'DUPLICATE_BRAND');
+      }
+      throw err;
+    }
   }
 
   const adminBrandMatch = path.match(/^\/api\/v1\/admin\/brands\/(\d+)$/);
@@ -1723,21 +2034,28 @@ async function handleApi(
     const auth = await requirePermission(request, env, 'brands:write', requestId, corsOrigin);
     if (auth instanceof Response) return auth;
     const id = parseInt(adminBrandMatch[1], 10);
-    const existing = await env.DB.prepare(`SELECT slug FROM brands WHERE id = ? LIMIT 1`)
+    const existing = await env.DB.prepare(`SELECT slug, logo_url FROM brands WHERE id = ? LIMIT 1`)
       .bind(id)
-      .first<{ slug: string }>();
+      .first<{ slug: string; logo_url: string }>();
     if (!existing) return errorResponse('Brand not found.', 404, requestId, corsOrigin);
     const body = await readJsonBody<Record<string, unknown>>(request);
     if (!body) return errorResponse('Invalid JSON body.', 400, requestId, corsOrigin);
+    const nameAr = cleanText(body.name_ar, 100);
+    const nameEn = cleanText(body.name_en, 100);
+    if (!nameAr || !nameEn) {
+      return errorResponse('Arabic and English brand names are required.', 400, requestId, corsOrigin);
+    }
+    const logoUrl = body.logo_url !== undefined ? sanitizeImageUrl(body.logo_url) : existing.logo_url;
     const isEissa = existing.slug === 'eissa-aly';
     await env.DB.prepare(
-      `UPDATE brands SET name_ar = ?, name_en = ?, description_ar = ?, description_en = ?,
+      `UPDATE brands SET name_ar = ?, name_en = ?, logo_url = ?, description_ar = ?, description_en = ?,
                          brand_type = ?, is_active = ?, show_in_marquee = ?, display_order = ?, updated_at = datetime('now')
        WHERE id = ?`
     )
       .bind(
-        cleanText(body.name_ar, 100),
-        cleanText(body.name_en, 100),
+        nameAr,
+        nameEn,
+        logoUrl,
         cleanText(body.description_ar, 600),
         cleanText(body.description_en, 600),
         isEissa ? 'private_label' : body.brand_type === 'private_label' ? 'private_label' : 'international',
@@ -1795,15 +2113,22 @@ async function handleApi(
     const nameAr = cleanText(body.name_ar, 100);
     if (!nameEn || !nameAr) return errorResponse('Arabic and English names required.', 400, requestId, corsOrigin);
     const slug = slugify(nameEn) || `cat-${Date.now()}`;
-    const ins = await env.DB.prepare(
-      `INSERT INTO categories (slug, name_ar, name_en, description_ar, description_en, display_order) VALUES (?, ?, ?, ?, ?, ?)`
-    )
-      .bind(slug, nameAr, nameEn, cleanText(body.description_ar, 400), cleanText(body.description_en, 400), Math.max(1, safeInt(body.display_order, 10)))
-      .run();
-    const id = Number(ins.meta?.last_row_id ?? 0);
-    await writeAuditLog(env.DB, auth, 'category.create', 'category', id, { nameEn }, requestId);
-    scheduleCatalogRefresh(env.DB, env.CATALOG_CACHE, ctx);
-    return jsonResponse({ ok: true, id }, 201, requestId, corsOrigin);
+    try {
+      const ins = await env.DB.prepare(
+        `INSERT INTO categories (slug, name_ar, name_en, description_ar, description_en, display_order) VALUES (?, ?, ?, ?, ?, ?)`
+      )
+        .bind(slug, nameAr, nameEn, cleanText(body.description_ar, 400), cleanText(body.description_en, 400), Math.max(1, safeInt(body.display_order, 10)))
+        .run();
+      const id = Number(ins.meta?.last_row_id ?? 0);
+      await writeAuditLog(env.DB, auth, 'category.create', 'category', id, { nameEn }, requestId);
+      scheduleCatalogRefresh(env.DB, env.CATALOG_CACHE, ctx);
+      return jsonResponse({ ok: true, id }, 201, requestId, corsOrigin);
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        return errorResponse('A category with this slug already exists.', 409, requestId, corsOrigin, 'DUPLICATE_CATEGORY');
+      }
+      throw err;
+    }
   }
 
   // ADMIN ORDERS & PAYMENTS
@@ -1859,26 +2184,81 @@ async function handleApi(
     const body = await readJsonBody<{ status?: string; payment_status?: string; prescription_status?: string; note?: string }>(request);
     if (!body) return errorResponse('Invalid JSON body.', 400, requestId, corsOrigin);
 
-    const existing = await env.DB.prepare(`SELECT status FROM orders WHERE id = ? LIMIT 1`)
+    if (body.status !== undefined && !ALLOWED_ORDER_STATUSES.has(body.status)) {
+      return errorResponse(`Invalid order status "${body.status}". Allowed: ${Array.from(ALLOWED_ORDER_STATUSES).join(', ')}`, 400, requestId, corsOrigin, 'INVALID_ORDER_STATUS');
+    }
+    if (body.payment_status !== undefined && !ALLOWED_PAYMENT_STATUSES.has(body.payment_status)) {
+      return errorResponse(`Invalid payment status "${body.payment_status}". Allowed: ${Array.from(ALLOWED_PAYMENT_STATUSES).join(', ')}`, 400, requestId, corsOrigin, 'INVALID_PAYMENT_STATUS');
+    }
+    if (body.prescription_status !== undefined && !ALLOWED_RX_STATUSES.has(body.prescription_status)) {
+      return errorResponse(`Invalid prescription status "${body.prescription_status}". Allowed: ${Array.from(ALLOWED_RX_STATUSES).join(', ')}`, 400, requestId, corsOrigin, 'INVALID_RX_STATUS');
+    }
+
+    const existing = await env.DB.prepare(`SELECT status, order_number, stock_restored FROM orders WHERE id = ? LIMIT 1`)
       .bind(id)
-      .first<{ status: string }>();
+      .first<{ status: string; order_number: string; stock_restored: number }>();
     if (!existing) return errorResponse('Order not found.', 404, requestId, corsOrigin);
 
-    if (body.status && ALLOWED_ORDER_STATUSES.has(body.status)) {
+    if (body.status) {
       await env.DB.batch([
         env.DB.prepare(`UPDATE orders SET status = ?, updated_at = datetime('now') WHERE id = ?`).bind(body.status, id),
         env.DB.prepare(
           `INSERT INTO order_status_history (order_id, from_status, to_status, note, actor_user_id, actor_email)
            VALUES (?, ?, ?, ?, ?, ?)`
-        ).bind(id, existing.status, body.status, cleanText(body.note, 200), auth.id, auth.email),
+        ).bind(id, existing.status, body.status, cleanText(body.note, 200), auth.id, auth.username),
       ]);
+
+      // Restore product & variant stock ONCE when transitioning to 'cancelled'
+      if (body.status === 'cancelled' && existing.status !== 'cancelled' && !existing.stock_restored) {
+        const itemsRes = await env.DB.prepare(
+          `SELECT product_id, variant_id, quantity FROM order_items WHERE order_id = ?`
+        )
+          .bind(id)
+          .all<{ product_id: number | null; variant_id: number | null; quantity: number }>();
+        const restockStmts: D1PreparedStatement[] = [
+          env.DB.prepare(`UPDATE orders SET stock_restored = 1 WHERE id = ?`).bind(id),
+        ];
+        for (const it of itemsRes.results) {
+          if (it.product_id) {
+            const pRow = await env.DB.prepare(`SELECT stock, product_type FROM products WHERE id = ? LIMIT 1`)
+              .bind(it.product_id)
+              .first<{ stock: number; product_type: string }>();
+            if (pRow && pRow.product_type !== 'prescription_lens') {
+              restockStmts.push(
+                env.DB.prepare(`UPDATE products SET stock = stock + ?, updated_at = datetime('now') WHERE id = ?`)
+                  .bind(it.quantity, it.product_id),
+                env.DB.prepare(
+                  `INSERT INTO inventory_movements (product_id, variant_id, delta, previous_stock, new_stock, reason, actor_user_id, actor_email)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+                ).bind(
+                  it.product_id,
+                  it.variant_id,
+                  it.quantity,
+                  pRow.stock,
+                  pRow.stock + it.quantity,
+                  `Cancelled order ${existing.order_number}`,
+                  auth.id,
+                  auth.username
+                )
+              );
+            }
+          }
+          if (it.variant_id) {
+            restockStmts.push(
+              env.DB.prepare(`UPDATE product_variants SET stock = stock + ? WHERE id = ?`).bind(it.quantity, it.variant_id)
+            );
+          }
+        }
+        await env.DB.batch(restockStmts);
+        scheduleCatalogRefresh(env.DB, env.CATALOG_CACHE, ctx);
+      }
     }
-    if (body.payment_status && ALLOWED_PAYMENT_STATUSES.has(body.payment_status)) {
+    if (body.payment_status) {
       await env.DB.prepare(`UPDATE payments SET payment_status = ?, updated_at = datetime('now') WHERE order_id = ?`)
         .bind(body.payment_status, id)
         .run();
     }
-    if (body.prescription_status && ALLOWED_RX_STATUSES.has(body.prescription_status)) {
+    if (body.prescription_status) {
       await env.DB.prepare(`UPDATE orders SET prescription_status = ?, updated_at = datetime('now') WHERE id = ?`)
         .bind(body.prescription_status, id)
         .run();
@@ -2017,7 +2397,11 @@ async function handleApi(
     const auth = await requirePermission(request, env, 'settings:write', requestId, corsOrigin);
     if (auth instanceof Response) return auth;
     const key = settingMatch[1];
-    if (!['contact_social', 'payment_config', 'homepage_banner', 'currency_config'].includes(key)) {
+    if (
+      !['contact_social', 'payment_config', 'homepage_banner', 'currency_config', 'domain_config', 'failover_config'].includes(
+        key
+      )
+    ) {
       return errorResponse('Unsupported settings key.', 400, requestId, corsOrigin);
     }
     const body = await readJsonBody<Record<string, unknown>>(request);
@@ -2028,6 +2412,12 @@ async function handleApi(
     )
       .bind(key, JSON.stringify(body))
       .run();
+    if (key === 'domain_config') {
+      await syncAllowedOriginsToKV(env.CATALOG_CACHE, {
+        ...DEFAULT_DOMAIN_CONFIG,
+        ...(body as Partial<DomainConfig>),
+      });
+    }
     await writeAuditLog(env.DB, auth, 'settings.update', 'site_setting', key, {}, requestId);
     return jsonResponse({ ok: true }, 200, requestId, corsOrigin);
   }
@@ -2061,24 +2451,34 @@ async function handleApi(
     const auth = await requirePermission(request, env, 'staff:manage', requestId, corsOrigin);
     if (auth instanceof Response) return auth;
     const res = await env.DB.prepare(
-      `SELECT u.id, u.email, u.username, u.full_name, u.is_active, u.created_at,
-              GROUP_CONCAT(r.name) AS roles_csv
+      `SELECT u.id, u.email, u.username, u.full_name, u.is_active, u.must_rotate_password, u.created_at,
+              GROUP_CONCAT(DISTINCT r.name) AS legacy_roles_csv,
+              GROUP_CONCAT(DISTINCT uer.role_name) AS ext_roles_csv
        FROM users u
        LEFT JOIN user_roles ur ON ur.user_id = u.id
        LEFT JOIN roles r ON r.id = ur.role_id
+       LEFT JOIN user_extended_roles uer ON uer.user_id = u.id
        GROUP BY u.id ORDER BY u.id ASC LIMIT 50`
     ).all<Record<string, unknown>>();
     return jsonResponse(
       {
-        staff: res.results.map((u) => ({
-          id: u.id,
-          email: u.email,
-          username: u.username,
-          fullName: u.full_name,
-          isActive: Boolean(u.is_active),
-          roles: u.roles_csv ? String(u.roles_csv).split(',') : [],
-          createdAt: u.created_at,
-        })),
+        staff: res.results.map((u) => {
+          const roleSet = new Set<string>([
+            ...(u.legacy_roles_csv ? String(u.legacy_roles_csv).split(',') : []),
+            ...(u.ext_roles_csv ? String(u.ext_roles_csv).split(',') : []),
+          ]);
+          const emailVal = String(u.email || '');
+          return {
+            id: u.id,
+            email: emailVal.endsWith('@internal.eissa-aly.local') ? '' : emailVal,
+            username: u.username,
+            fullName: u.full_name,
+            isActive: Boolean(u.is_active),
+            mustRotatePassword: Boolean(u.must_rotate_password),
+            roles: Array.from(roleSet),
+            createdAt: u.created_at,
+          };
+        }),
       },
       200,
       requestId,
@@ -2089,27 +2489,37 @@ async function handleApi(
   if (path === '/api/v1/admin/staff' && method === 'POST') {
     const auth = await requirePermission(request, env, 'staff:manage', requestId, corsOrigin);
     if (auth instanceof Response) return auth;
-    const body = await readJsonBody<{ email?: string; username?: string; fullName?: string; password?: string; role?: string }>(request);
+    const body = await readJsonBody<{ email?: string; username?: string; fullName?: string; password?: string; role?: string; mustRotatePassword?: boolean }>(request);
     if (!body) return errorResponse('Invalid JSON body.', 400, requestId, corsOrigin);
-    const email = cleanText(body.email, 160).toLowerCase();
-    const username = cleanText(body.username, 60) || email.split('@')[0];
+    const rawEmail = cleanText(body.email, 160).toLowerCase();
+    const username = (cleanText(body.username, 60) || rawEmail.split('@')[0]).toLowerCase();
     const fullName = cleanText(body.fullName, 120);
     const role = cleanText(body.role, 30);
     const password = typeof body.password === 'string' ? body.password : '';
-    if (!isValidEmail(email) || !ALLOWED_ROLES.has(role) || password.length < 10) {
-      return errorResponse('Valid email, allowed role, and min 10-char password required.', 400, requestId, corsOrigin);
+    if (!isValidUsername(username) || !ALLOWED_ROLES.has(role) || password.length < 10) {
+      return errorResponse('Valid username (3–40 chars), allowed role, and min 10-char password required.', 400, requestId, corsOrigin);
     }
+    if (rawEmail && !isValidEmail(rawEmail)) {
+      return errorResponse('Invalid optional email format.', 400, requestId, corsOrigin);
+    }
+    const storedEmail = rawEmail || `${username}@internal.eissa-aly.local`;
     const passwordHash = await hashPassword(password);
-    const ins = await env.DB.prepare(
-      `INSERT INTO users (email, username, full_name, password_hash, is_active) VALUES (?, ?, ?, ?, 1)`
-    )
-      .bind(email, username, fullName, passwordHash)
-      .run();
-    const userId = Number(ins.meta?.last_row_id ?? 0);
-    await env.DB.prepare(`INSERT INTO user_roles (user_id, role_id) SELECT ?, id FROM roles WHERE name = ?`)
-      .bind(userId, role)
-      .run();
-    await writeAuditLog(env.DB, auth, 'staff.create', 'user', userId, { email, role }, requestId);
+    let userId = 0;
+    try {
+      const ins = await env.DB.prepare(
+        `INSERT INTO users (email, username, full_name, password_hash, is_active, must_rotate_password) VALUES (?, ?, ?, ?, 1, ?)`
+      )
+        .bind(storedEmail, username, fullName, passwordHash, body.mustRotatePassword ? 1 : 0)
+        .run();
+      userId = Number(ins.meta?.last_row_id ?? 0);
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        return errorResponse('Username or email already exists.', 409, requestId, corsOrigin, 'DUPLICATE_USER');
+      }
+      throw err;
+    }
+    await assignUserRole(env.DB, userId, role);
+    await writeAuditLog(env.DB, auth, 'staff.create', 'user', userId, { username, role }, requestId);
     return jsonResponse({ ok: true, id: userId }, 201, requestId, corsOrigin);
   }
 
@@ -2129,11 +2539,11 @@ async function handleApi(
         .run();
       if (!body.isActive) await revokeAllUserSessions(env.DB, targetId);
     }
-    if (body.role && ALLOWED_ROLES.has(body.role)) {
-      await env.DB.batch([
-        env.DB.prepare(`DELETE FROM user_roles WHERE user_id = ?`).bind(targetId),
-        env.DB.prepare(`INSERT INTO user_roles (user_id, role_id) SELECT ?, id FROM roles WHERE name = ?`).bind(targetId, body.role),
-      ]);
+    if (body.role) {
+      if (!ALLOWED_ROLES.has(body.role)) {
+        return errorResponse(`Invalid role: ${body.role}`, 400, requestId, corsOrigin);
+      }
+      await assignUserRole(env.DB, targetId, body.role);
     }
     await writeAuditLog(env.DB, auth, 'staff.update', 'user', targetId, { isActive: body.isActive, role: body.role }, requestId);
     return jsonResponse({ ok: true }, 200, requestId, corsOrigin);
@@ -2144,7 +2554,7 @@ async function handleApi(
     if (auth instanceof Response) return auth;
     const res = await env.DB.prepare(
       `SELECT id, actor_user_id, actor_email, action, target_type, target_id, metadata_json, request_id, created_at
-       FROM audit_logs ORDER BY created_at DESC, id DESC LIMIT 50`
+       FROM audit_logs ORDER BY created_at DESC, id DESC LIMIT 100`
     ).all();
     return jsonResponse({ logs: res.results }, 200, requestId, corsOrigin);
   }
@@ -2160,6 +2570,10 @@ async function handleApi(
     return jsonResponse({ url: `/api/v1/media/prescriptions/${uploadId}?token=${encodeURIComponent(token)}` }, 200, requestId, corsOrigin);
   }
 
+  // Enterprise Admin Routes: Analytics, Categories Edit/Delete, Variants, Images, Promotions, Customers, Newsletter, Integrations, Excel, Backup/Restore
+  const enterpriseResponse = await handleEnterpriseRoutes(path, method, url, request, env, ctx, requestId, corsOrigin);
+  if (enterpriseResponse) return enterpriseResponse;
+
   return errorResponse('API endpoint not found.', 404, requestId, corsOrigin, 'NOT_FOUND');
 }
 
@@ -2167,7 +2581,10 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const requestId = makeRequestId();
     const url = new URL(request.url);
-    const corsOrigin = getAllowedCorsOrigin(request, env);
+    const dynamicOrigins = url.pathname.startsWith('/api/')
+      ? await readAllowedOriginsFromKV(env.CATALOG_CACHE)
+      : [];
+    const corsOrigin = getAllowedCorsOrigin(request, env, dynamicOrigins);
 
     if (url.pathname.startsWith('/api/')) {
       try {

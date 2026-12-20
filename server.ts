@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
@@ -38,12 +39,54 @@ const sqlite = new DatabaseSync(DB_FILE);
 sqlite.exec('PRAGMA foreign_keys = ON;');
 sqlite.exec('PRAGMA journal_mode = WAL;');
 
-// Apply migrations/0001_initial.sql (the sole schema mechanism)
+// Apply migrations/0001_initial.sql and additive enterprise migrations (the sole schema mechanism)
 const migrationSql = fs.readFileSync(
   path.resolve(process.cwd(), 'migrations', '0001_initial.sql'),
   'utf-8'
 );
 sqlite.exec(migrationSql);
+
+const migration0002Sql = fs.readFileSync(
+  path.resolve(process.cwd(), 'migrations', '0002_enterprise_upgrade.sql'),
+  'utf-8'
+);
+sqlite.exec(migration0002Sql);
+
+const migration0004Sql = fs.readFileSync(
+  path.resolve(process.cwd(), 'migrations', '0004_hosting_failover.sql'),
+  'utf-8'
+);
+sqlite.exec(migration0004Sql);
+
+// Idempotently apply additive columns from migrations/0003_additive_columns.sql
+const additive0003Columns: Array<[string, string, string]> = [
+  ['products', 'sku', "TEXT DEFAULT ''"],
+  ['products', 'cost_piastres', 'INTEGER'],
+  ['products', 'seo_title_en', "TEXT DEFAULT ''"],
+  ['products', 'seo_title_ar', "TEXT DEFAULT ''"],
+  ['products', 'seo_description_en', "TEXT DEFAULT ''"],
+  ['products', 'seo_description_ar', "TEXT DEFAULT ''"],
+  ['product_variants', 'is_active', 'INTEGER NOT NULL DEFAULT 1'],
+  ['categories', 'parent_id', 'INTEGER REFERENCES categories(id) ON DELETE SET NULL'],
+  ['categories', 'is_active', 'INTEGER NOT NULL DEFAULT 1'],
+  ['customers', 'notes', "TEXT NOT NULL DEFAULT ''"],
+  ['orders', 'idempotency_key', 'TEXT'],
+  ['orders', 'stock_restored', 'INTEGER NOT NULL DEFAULT 0'],
+  ['promotions', 'max_uses_per_customer', 'INTEGER'],
+  ['promotions', 'applies_to_type', "TEXT NOT NULL DEFAULT 'all'"],
+  ['promotions', 'applies_to_ids_json', "TEXT NOT NULL DEFAULT '[]'"],
+];
+for (const [table, col, def] of additive0003Columns) {
+  const cols = sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === col)) {
+    sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def};`);
+  }
+}
+sqlite.exec('CREATE INDEX IF NOT EXISTS idx_products_sku ON products(sku);');
+sqlite.exec('CREATE INDEX IF NOT EXISTS idx_customers_email ON customers(email);');
+sqlite.exec(
+  "CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_idempotency ON orders(idempotency_key) WHERE idempotency_key IS NOT NULL AND idempotency_key != '';"
+);
 
 // Idempotently seed only when catalog is empty
 const existingBrands = sqlite.prepare('SELECT COUNT(*) AS cnt FROM brands').get() as { cnt: number };
@@ -227,6 +270,13 @@ const r2Adapter: R2Bucket = {
   },
 };
 
+// Ephemeral in-memory fallback ONLY for AI Studio live preview when MASTER_ENCRYPTION_KEY is unset.
+// NEVER written to disk or source code, and NEVER used in Cloudflare Workers production.
+const previewMasterKey =
+  process.env.MASTER_ENCRYPTION_KEY && process.env.MASTER_ENCRYPTION_KEY.trim().length >= 16
+    ? process.env.MASTER_ENCRYPTION_KEY.trim()
+    : crypto.randomBytes(32).toString('base64url');
+
 const env: Env = {
   DB: d1Adapter,
   CATALOG_CACHE: kvAdapter,
@@ -234,8 +284,10 @@ const env: Env = {
   GROQ_KEYS: process.env.GROQ_KEYS,
   BOOTSTRAP_SECRET: process.env.BOOTSTRAP_SECRET,
   SESSION_JWT_SECRET: process.env.SESSION_JWT_SECRET,
+  MASTER_ENCRYPTION_KEY: previewMasterKey,
   ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS,
   APP_URL: process.env.APP_URL,
+  ENVIRONMENT: process.env.ENVIRONMENT || 'preview',
   PAYMOB_API_KEY: process.env.PAYMOB_API_KEY,
   PAYMOB_HMAC_SECRET: process.env.PAYMOB_HMAC_SECRET,
 };

@@ -1,49 +1,60 @@
-# Deployment Guide — Cloudflare Workers + D1 + KV + R2
+# Deployment Guide — Cloudflare Workers, D1, KV, R2
 
-Use **one single deployment path**: **GitHub Actions** (`.github/workflows/deploy.yml`). Do **not** simultaneously connect Cloudflare's built-in Git integration to the same Worker, or you will get duplicate deployments and competing states.
+> **Status:** This codebase has NOT been deployed automatically. `wrangler.toml` contains placeholder resource IDs that you must replace with your real Cloudflare IDs before deploying.
 
-## 1. Create Cloudflare Resources
+## 1. Replace Placeholder IDs in `wrangler.toml`
+1. Create your Cloudflare resources (do not rename bindings):
+   ```bash
+   npx wrangler d1 create eissa-aly-store-db
+   npx wrangler kv namespace create CATALOG_CACHE
+   npx wrangler r2 bucket create eissa-aly-media
+   ```
+2. Update `wrangler.toml` by replacing:
+   - `<REPLACE_WITH_YOUR_D1_DATABASE_ID>`
+   - `<REPLACE_WITH_YOUR_KV_NAMESPACE_ID>`
+   Keep the existing worker name (`eissa-aly-optical-store`) and binding names (`DB`, `CATALOG_CACHE`, `MEDIA_BUCKET`).
+
+## 2. Configure Required Worker Secrets (Never Commit to Git!)
+Set these core platform secrets exclusively via Wrangler CLI:
 ```bash
-npx wrangler login
-npx wrangler d1 create eissa-aly-store-db
-npx wrangler kv namespace create CATALOG_CACHE
-npx wrangler r2 bucket create eissa-aly-media
+npx wrangler secret put MASTER_ENCRYPTION_KEY   # 32+ random chars (AES-256-GCM key for API vault)
+npx wrangler secret put SESSION_JWT_SECRET      # 32+ random chars (HMAC session/signed URL secret)
+npx wrangler secret put BOOTSTRAP_SECRET        # Random secret for one-time owner account creation
 ```
-Copy the returned `database_id` and KV `id` into `wrangler.toml`.
-
-## 2. Configure Secrets (Never Commit Values!)
-Set these as **Cloudflare Worker Secrets**:
+Optional fallback secret (recommended to configure via Admin UI vault once booted):
 ```bash
-npx wrangler secret put BOOTSTRAP_SECRET      # random 32+ char string for one-time owner creation
-npx wrangler secret put SESSION_JWT_SECRET    # random 32+ char HMAC signing secret
-npx wrangler secret put GROQ_KEYS             # optional comma-separated Groq API keys
+npx wrangler secret put GROQ_KEYS
 ```
-Set these in **GitHub Repository → Settings → Secrets and variables → Actions**:
-- `CLOUDFLARE_API_TOKEN` (scoped to Workers Scripts, D1, KV, R2 Edit)
-- `CLOUDFLARE_ACCOUNT_ID`
 
-## 3. Apply Migrations & Seed
+## 3. Apply Additive D1 Migrations & Seed Data
+Apply migrations strictly in order (never run `DROP TABLE` or `RESET` on production):
 ```bash
 npx wrangler d1 migrations apply eissa-aly-store-db --remote
+# Only on a fresh empty database:
 npx wrangler d1 execute eissa-aly-store-db --file=./seed.sql --remote
 ```
-*(Run `seed.sql` only once on initial setup or safely again — all inserts use `INSERT OR IGNORE`.)*
-
-## 4. Provision the First Owner Account
-Option A (UI): With `BOOTSTRAP_SECRET` set on the Worker, visit `https://<your-domain>/admin`, enter `BOOTSTRAP_SECRET`, email, full name, and a password (10+ characters). This permanently locks `/api/v1/admin/bootstrap` (`409`). Remove `BOOTSTRAP_SECRET` afterward (`npx wrangler secret delete BOOTSTRAP_SECRET`) if desired.
-
-Option B (CLI): Insert a PBKDF2-SHA256 hashed user + `user_roles` mapping pointing to `roles.name = 'owner'` via `wrangler d1 execute`.
-
-## 5. Deploy & Rollback
-Push to `main` (or trigger `workflow_dispatch`) to run:
-1. `npm run lint`
-2. `npm test`
-3. `npm run build`
-4. `npx wrangler deploy --dry-run`
-5. `cloudflare/wrangler-action@v4` deploy
-
-Rollback to a prior release:
+For local Wrangler simulation:
 ```bash
-npx wrangler deployments list
-npx wrangler rollback
+npm run db:migrate:local
+npm run db:seed:local
 ```
+
+## 4. Build & Deploy
+```bash
+npm run lint
+npm test
+npm run build
+npx wrangler deploy
+```
+
+## 5. GitHub Actions CI/CD
+`.github/workflows/deploy.yml` uses the official Cloudflare Wrangler action. Add these repository secrets in GitHub Settings:
+- `CLOUDFLARE_API_TOKEN`
+- `CLOUDFLARE_ACCOUNT_ID`
+- Do **not** store `MASTER_ENCRYPTION_KEY`, `SESSION_JWT_SECRET`, or `BOOTSTRAP_SECRET` in GitHub or code — manage them with `wrangler secret put`.
+
+## 6. Post-Deployment First-Owner Bootstrap
+1. Open `/admin`.
+2. Enter your `BOOTSTRAP_SECRET`, username (suggested: `admin`), full name, optional email, and a strong password (10+ characters).
+3. Immediately after creating the owner account, rotate/remove `BOOTSTRAP_SECRET` if desired (the endpoint also permanently locks after the first owner exists).
+4. Refresh the KV catalog snapshot from the Admin header button (`Refresh Cache`).

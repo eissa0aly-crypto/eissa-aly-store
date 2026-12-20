@@ -3,24 +3,42 @@ import {
   AlertCircle,
   Boxes,
   ClipboardList,
+  DatabaseBackup,
+  Download,
+  FileSpreadsheet,
   FolderTree,
+  History,
+  KeyRound,
+  Layers,
   LayoutDashboard,
   Lock,
   LogOut,
   Mail,
   Package,
+  Percent,
   Plus,
+  Printer,
   RefreshCw,
   ScrollText,
+  Server,
   Settings,
   ShieldCheck,
   Tag,
   Trash2,
   Truck,
   Upload,
+  UserCircle2,
   Users,
   X,
 } from 'lucide-react';
+import { AdminBackupPanel } from '../components/admin/AdminBackupPanel';
+import { AdminCustomersPanel } from '../components/admin/AdminCustomersPanel';
+import { AdminDashboardCharts } from '../components/admin/AdminDashboardCharts';
+import { AdminExcelPanel } from '../components/admin/AdminExcelPanel';
+import { AdminHostingPanel } from '../components/admin/AdminHostingPanel';
+import { AdminIntegrationsPanel } from '../components/admin/AdminIntegrationsPanel';
+import { AdminPromotionsPanel } from '../components/admin/AdminPromotionsPanel';
+import { AdminVariantsModal } from '../components/admin/AdminVariantsModal';
 import { useStore } from '../context/StoreContext';
 import { api, type ApiError } from '../services/api';
 import type { Brand, Category, OrderSummary, Product, RoleName, SiteSettings } from '../types/store';
@@ -33,16 +51,30 @@ type AdminTab =
   | 'categories'
   | 'orders'
   | 'inventory'
+  | 'promotions'
+  | 'customers'
   | 'shipping'
   | 'messages'
   | 'settings'
+  | 'integrations'
+  | 'excel'
+  | 'backups'
+  | 'hosting'
   | 'staff'
   | 'audit';
 
-const ALL_ROLES: RoleName[] = ['owner', 'manager', 'catalog_staff', 'order_staff', 'support_staff'];
-const ORDER_STATUSES = ['pending', 'confirmed', 'processing', 'awaiting_rx', 'shipped', 'delivered', 'cancelled'];
+const ALL_ROLES: RoleName[] = [
+  'owner',
+  'manager',
+  'catalog_staff',
+  'order_staff',
+  'inventory_staff',
+  'support_staff',
+  'accountant',
+];
+const ORDER_STATUSES = ['pending', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled'];
 const PAYMENT_STATUSES = ['pending', 'paid', 'failed', 'refunded', 'manual_review'];
-const RX_STATUSES = ['not_required', 'pending_review', 'approved', 'rejected'];
+const RX_STATUSES = ['not_required', 'pending_review', 'verified', 'clarification_needed'];
 
 export function AdminPage() {
   const {
@@ -56,21 +88,39 @@ export function AdminPage() {
     refreshSettings,
     toast,
   } = useStore();
+  const isAr = locale === 'ar';
+  const panelToast = useCallback(
+    (msg: string, type?: 'success' | 'error' | 'info') => {
+      toast(msg, type === 'info' ? 'neutral' : type);
+    },
+    [toast]
+  );
 
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [authNetworkError, setAuthNetworkError] = useState('');
   const [hasOwner, setHasOwner] = useState(true);
   const [bootstrapConfigured, setBootstrapConfigured] = useState(false);
+  const [previewClaimAllowed, setPreviewClaimAllowed] = useState(false);
 
-  // Login / Bootstrap form state
-  const [identifier, setIdentifier] = useState('');
+  // Login / Bootstrap form state (username + password ONLY; email optional)
+  const [loginUsername, setLoginUsername] = useState('');
   const [password, setPassword] = useState('');
   const [bsSecret, setBsSecret] = useState('');
+  const [bsUsername, setBsUsername] = useState('admin');
   const [bsEmail, setBsEmail] = useState('');
   const [bsFullName, setBsFullName] = useState('');
   const [bsPassword, setBsPassword] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authFormError, setAuthFormError] = useState('');
+
+  // Account Security Modal (password rotation & username change)
+  const [securityModalOpen, setSecurityModalOpen] = useState(false);
+  const [secCurrentPw, setSecCurrentPw] = useState('');
+  const [secNewPw, setSecNewPw] = useState('');
+  const [secUsername, setSecUsername] = useState('');
+  const [secFullName, setSecFullName] = useState('');
+  const [secEmail, setSecEmail] = useState('');
+  const [secBusy, setSecBusy] = useState(false);
 
   // Dashboard state
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
@@ -139,23 +189,37 @@ export function AdminPage() {
     Array<{ id: number; actor_email: string; action: string; target_type: string; target_id: string; metadata_json: string; created_at: string }>
   >([]);
 
-  // Search / filters
+  // Search / filters & modals
   const [productSearch, setProductSearch] = useState('');
+  const [inventorySearch, setInventorySearch] = useState('');
+  const [lowStockOnly, setLowStockOnly] = useState(false);
   const [orderSearch, setOrderSearch] = useState('');
   const [orderStatusFilter, setOrderStatusFilter] = useState('');
   const [rxLinkMap, setRxLinkMap] = useState<Record<string, string>>({});
+  const [confirmDeleteProdId, setConfirmDeleteProdId] = useState<number | null>(null);
+  const [confirmDeleteBrandId, setConfirmDeleteBrandId] = useState<number | null>(null);
+  const [confirmDeleteCatId, setConfirmDeleteCatId] = useState<number | null>(null);
+  const [variantModalProduct, setVariantModalProduct] = useState<Product | null>(null);
+  const [orderHistoryModal, setOrderHistoryModal] = useState<{
+    orderNumber: string;
+    history: Array<{ id: number; from_status: string; to_status: string; note: string; actor_email: string; created_at: string }>;
+  } | null>(null);
+  const [payRefDrafts, setPayRefDrafts] = useState<Record<number, string>>({});
 
   // Product modal
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [pForm, setPForm] = useState({
+    sku: '',
     name_en: '',
     name_ar: '',
     description_en: '',
     description_ar: '',
     price_egp: '',
     compare_at_egp: '',
+    cost_egp: '',
     product_type: 'sunglasses',
+    gender: 'unisex',
     brand_id: 1,
     category_id: 1,
     image_url: '/src/assets/images/cat_sunglasses_editorial_1797626936410.jpg',
@@ -168,14 +232,22 @@ export function AdminPage() {
     polarized: false,
     lens_type: '',
     stock: '10',
+    is_featured: false,
+    is_new: false,
+    is_bestseller: false,
     is_active: true,
+    seo_title_en: '',
+    seo_title_ar: '',
+    seo_description_en: '',
+    seo_description_ar: '',
   });
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   // Brand / Category / Staff quick forms
   const [newBrand, setNewBrand] = useState({ name_en: '', name_ar: '', description_en: '', description_ar: '', display_order: '20' });
-  const [newCat, setNewCat] = useState({ name_en: '', name_ar: '', description_en: '', description_ar: '' });
-  const [newStaff, setNewStaff] = useState({ email: '', fullName: '', password: '', role: 'catalog_staff' as RoleName });
+  const [newCat, setNewCat] = useState({ name_en: '', name_ar: '', description_en: '', description_ar: '', display_order: '10', parent_id: '' });
+  const [editingCat, setEditingCat] = useState<Category | null>(null);
+  const [newStaff, setNewStaff] = useState({ username: '', email: '', fullName: '', password: '', role: 'catalog_staff' as RoleName });
   const [stockDelta, setStockDelta] = useState<Record<number, { delta: string; reason: string }>>({});
 
   // Verify session on mount — ONLY 401 clears session; network/500 shows Retry banner!
@@ -186,6 +258,7 @@ export function AdminPage() {
       const status = await api.adminStatus();
       setHasOwner(status.hasOwner);
       setBootstrapConfigured(status.bootstrapConfigured);
+      setPreviewClaimAllowed(Boolean(status.previewClaimAllowed));
     } catch {
       // Proceed to check me or show network error below
     }
@@ -270,14 +343,23 @@ export function AdminPage() {
   // Pick first permitted tab after login
   useEffect(() => {
     if (!adminUser) return;
+    setSecUsername(adminUser.username || '');
+    setSecFullName(adminUser.fullName || '');
+    setSecEmail(adminUser.email || '');
     const candidates: Array<{ tab: AdminTab; perm: string }> = [
       { tab: 'overview', perm: 'dashboard:read' },
       { tab: 'products', perm: 'products:read' },
       { tab: 'orders', perm: 'orders:read' },
-      { tab: 'messages', perm: 'messages:read' },
       { tab: 'inventory', perm: 'inventory:write' },
+      { tab: 'promotions', perm: 'promotions:write' },
+      { tab: 'customers', perm: 'customers:read' },
+      { tab: 'messages', perm: 'messages:read' },
       { tab: 'shipping', perm: 'shipping:write' },
       { tab: 'settings', perm: 'settings:write' },
+      { tab: 'integrations', perm: 'integrations:manage' },
+      { tab: 'excel', perm: 'excel:export' },
+      { tab: 'backups', perm: 'backup:manage' },
+      { tab: 'hosting', perm: 'settings:write' },
       { tab: 'staff', perm: 'staff:manage' },
       { tab: 'audit', perm: 'audit:read' },
     ];
@@ -299,7 +381,7 @@ export function AdminPage() {
     setAuthFormError('');
     setAuthSubmitting(true);
     try {
-      const res = await api.adminLogin(identifier.trim(), password);
+      const res = await api.adminLogin(loginUsername.trim(), password);
       setAdminSession(res.user, res.csrfToken);
       setPassword('');
     } catch (err) {
@@ -315,20 +397,66 @@ export function AdminPage() {
     setAuthSubmitting(true);
     try {
       const res = await api.adminBootstrap({
-        bootstrapSecret: bsSecret.trim(),
-        email: bsEmail.trim(),
+        bootstrapSecret: bootstrapConfigured ? bsSecret.trim() : undefined,
+        username: bsUsername.trim(),
+        email: bsEmail.trim() || undefined,
         fullName: bsFullName.trim(),
         password: bsPassword,
       });
       setHasOwner(true);
+      setPreviewClaimAllowed(false);
       setAdminSession(res.user, res.csrfToken);
       setBsSecret('');
       setBsPassword('');
-      toast('Owner account created.', 'success');
+      toast(isAr ? 'تم إنشاء حساب المالك بنجاح.' : 'Owner account created.', 'success');
     } catch (err) {
       setAuthFormError(err instanceof Error ? err.message : 'Bootstrap failed');
     } finally {
       setAuthSubmitting(false);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSecBusy(true);
+    try {
+      const res = await api.adminChangePassword(
+        { currentPassword: secCurrentPw, newPassword: secNewPw },
+        csrfToken
+      );
+      setSecCurrentPw('');
+      setSecNewPw('');
+      if (adminUser) {
+        setAdminSession({ ...adminUser, mustRotatePassword: false }, res.csrfToken);
+      }
+      toast(isAr ? 'تم تغيير كلمة المرور وإلغاء الجلسات القديمة.' : 'Password rotated and prior sessions revoked.', 'success');
+      setSecurityModalOpen(false);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Password change failed', 'error');
+    } finally {
+      setSecBusy(false);
+    }
+  };
+
+  const handleUpdateProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSecBusy(true);
+    try {
+      const res = await api.adminUpdateProfile(
+        { username: secUsername.trim(), fullName: secFullName.trim(), email: secEmail.trim() },
+        csrfToken
+      );
+      if (adminUser) {
+        setAdminSession(
+          { ...adminUser, username: res.username, fullName: res.fullName, email: secEmail.trim() },
+          csrfToken
+        );
+      }
+      toast(isAr ? 'تم تحديث بيانات الحساب.' : 'Account profile updated.', 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Update failed', 'error');
+    } finally {
+      setSecBusy(false);
     }
   };
 
@@ -345,13 +473,16 @@ export function AdminPage() {
   const openNewProduct = () => {
     setEditingProduct(null);
     setPForm({
+      sku: '',
       name_en: '',
       name_ar: '',
       description_en: '',
       description_ar: '',
       price_egp: '2500',
       compare_at_egp: '',
+      cost_egp: '',
       product_type: 'sunglasses',
+      gender: 'unisex',
       brand_id: brands[0]?.id || 1,
       category_id: categories[0]?.id || 1,
       image_url: '/src/assets/images/cat_sunglasses_editorial_1797626936410.jpg',
@@ -364,7 +495,14 @@ export function AdminPage() {
       polarized: false,
       lens_type: '',
       stock: '10',
+      is_featured: false,
+      is_new: false,
+      is_bestseller: false,
       is_active: true,
+      seo_title_en: '',
+      seo_title_ar: '',
+      seo_description_en: '',
+      seo_description_ar: '',
     });
     setProductModalOpen(true);
   };
@@ -372,13 +510,16 @@ export function AdminPage() {
   const openEditProduct = (p: Product) => {
     setEditingProduct(p);
     setPForm({
+      sku: p.sku || '',
       name_en: p.name_en,
       name_ar: p.name_ar,
       description_en: p.description_en || '',
       description_ar: p.description_ar || '',
       price_egp: piastresToEgpInput(p.price_piastres),
       compare_at_egp: piastresToEgpInput(p.compare_at_piastres),
+      cost_egp: piastresToEgpInput(p.cost_piastres ?? null),
       product_type: p.product_type,
+      gender: p.gender || 'unisex',
       brand_id: p.brand_id,
       category_id: p.category_id,
       image_url: p.image_url,
@@ -391,7 +532,14 @@ export function AdminPage() {
       polarized: Boolean(p.polarized),
       lens_type: p.lens_type || '',
       stock: String(p.stock),
+      is_featured: Boolean(p.is_featured),
+      is_new: Boolean(p.is_new),
+      is_bestseller: Boolean(p.is_bestseller),
       is_active: Boolean(p.is_active),
+      seo_title_en: p.seo_title_en || '',
+      seo_title_ar: p.seo_title_ar || '',
+      seo_description_en: p.seo_description_en || '',
+      seo_description_ar: p.seo_description_ar || '',
     });
     setProductModalOpen(true);
   };
@@ -399,13 +547,16 @@ export function AdminPage() {
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     const payload = {
+      sku: pForm.sku.trim(),
       name_en: pForm.name_en,
       name_ar: pForm.name_ar,
       description_en: pForm.description_en,
       description_ar: pForm.description_ar,
       price_piastres: parseEgpToPiastres(pForm.price_egp),
       compare_at_piastres: pForm.compare_at_egp.trim() ? parseEgpToPiastres(pForm.compare_at_egp) : null,
+      cost_piastres: pForm.cost_egp.trim() ? parseEgpToPiastres(pForm.cost_egp) : null,
       product_type: pForm.product_type,
+      gender: pForm.gender,
       brand_id: Number(pForm.brand_id),
       category_id: Number(pForm.category_id),
       image_url: pForm.image_url,
@@ -418,7 +569,14 @@ export function AdminPage() {
       polarized: pForm.polarized,
       lens_type: pForm.lens_type,
       stock: Math.max(0, parseInt(pForm.stock, 10) || 0),
+      is_featured: pForm.is_featured,
+      is_new: pForm.is_new,
+      is_bestseller: pForm.is_bestseller,
       is_active: pForm.is_active,
+      seo_title_en: pForm.seo_title_en,
+      seo_title_ar: pForm.seo_title_ar,
+      seo_description_en: pForm.seo_description_en,
+      seo_description_ar: pForm.seo_description_ar,
     };
     try {
       if (editingProduct) {
@@ -499,7 +657,7 @@ export function AdminPage() {
             <span>{t.brand.name}</span>
           </div>
 
-          {!hasOwner && !bootstrapConfigured ? (
+          {!hasOwner && !bootstrapConfigured && !previewClaimAllowed ? (
             <div className="mt-4 space-y-3 text-sm text-[#4A4640]">
               <h1 className="font-display text-3xl text-[#141412]">{t.admin.setupDisabledTitle}</h1>
               <p className="text-xs leading-relaxed">{t.admin.setupDisabledDesc}</p>
@@ -514,16 +672,33 @@ export function AdminPage() {
                 {t.admin.retryAuth}
               </button>
             </div>
-          ) : !hasOwner && bootstrapConfigured ? (
+          ) : !hasOwner && (bootstrapConfigured || previewClaimAllowed) ? (
             <form onSubmit={handleBootstrap} className="mt-4 space-y-3.5">
               <h1 className="font-display text-3xl text-[#141412]">{t.admin.setupTitle}</h1>
               <p className="text-xs leading-relaxed text-[#5E5952]">{t.admin.setupDesc}</p>
+              {previewClaimAllowed && !bootstrapConfigured && (
+                <div className="rounded-lg border border-[#D8C9AB] bg-[#FBF8F1] p-3 text-[11px] leading-relaxed text-[#5C4C2E]">
+                  {isAr
+                    ? 'إعداد لمرة واحدة في بيئة المعاينة فقط: اختر اسم المستخدم وكلمة مرور قوية (10+ أحرف). يُقفل هذا النموذج نهائياً بعد إنشاء المالك. في الإنتاج على Cloudflare Workers يظل BOOTSTRAP_SECRET إلزامياً.'
+                    : 'One-time preview setup only: choose your username and a strong password (10+ chars). This form permanently locks after creation. Production Cloudflare Workers still requires BOOTSTRAP_SECRET.'}
+                </div>
+              )}
+              {bootstrapConfigured && (
+                <input
+                  required
+                  type="password"
+                  placeholder={t.admin.bootstrapSecret}
+                  value={bsSecret}
+                  onChange={(e) => setBsSecret(e.target.value)}
+                  className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm"
+                />
+              )}
               <input
                 required
-                type="password"
-                placeholder={t.admin.bootstrapSecret}
-                value={bsSecret}
-                onChange={(e) => setBsSecret(e.target.value)}
+                type="text"
+                placeholder={isAr ? 'اسم المستخدم (مقترح: admin)' : 'Username (suggested: admin)'}
+                value={bsUsername}
+                onChange={(e) => setBsUsername(e.target.value)}
                 className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm"
               />
               <input
@@ -535,9 +710,8 @@ export function AdminPage() {
                 className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm"
               />
               <input
-                required
                 type="email"
-                placeholder={t.admin.email}
+                placeholder={isAr ? 'البريد الإلكتروني (اختياري)' : 'Email (optional)'}
                 value={bsEmail}
                 onChange={(e) => setBsEmail(e.target.value)}
                 className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm"
@@ -567,8 +741,10 @@ export function AdminPage() {
                 <label className="mb-1 block text-xs font-medium text-[#5E5952]">{t.admin.username}</label>
                 <input
                   required
-                  value={identifier}
-                  onChange={(e) => setIdentifier(e.target.value)}
+                  autoComplete="username"
+                  placeholder="admin"
+                  value={loginUsername}
+                  onChange={(e) => setLoginUsername(e.target.value)}
                   className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm"
                 />
               </div>
@@ -577,6 +753,7 @@ export function AdminPage() {
                 <input
                   required
                   type="password"
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm"
@@ -604,9 +781,15 @@ export function AdminPage() {
     { id: 'categories', label: t.admin.categories, icon: FolderTree, perm: 'products:read' },
     { id: 'orders', label: t.admin.orders, icon: ClipboardList, perm: 'orders:read' },
     { id: 'inventory', label: t.admin.inventory, icon: Boxes, perm: 'inventory:write' },
+    { id: 'promotions', label: isAr ? 'الكوبونات' : 'Promotions', icon: Percent, perm: 'promotions:write' },
+    { id: 'customers', label: isAr ? 'العملاء' : 'Customers', icon: Users, perm: 'customers:read' },
     { id: 'shipping', label: t.admin.shipping, icon: Truck, perm: 'shipping:write' },
     { id: 'messages', label: t.admin.messages, icon: Mail, perm: 'messages:read' },
     { id: 'settings', label: t.admin.settings, icon: Settings, perm: 'settings:write' },
+    { id: 'integrations', label: isAr ? 'التكاملات و API' : 'Integrations & Keys', icon: KeyRound, perm: 'integrations:manage' },
+    { id: 'excel', label: isAr ? 'Excel / CSV' : 'Excel / CSV', icon: FileSpreadsheet, perm: 'excel:export' },
+    { id: 'backups', label: isAr ? 'النسخ الاحتياطي' : 'Backups', icon: DatabaseBackup, perm: 'backup:manage' },
+    { id: 'hosting', label: isAr ? 'الاستضافة والتحويل' : 'Hosting & Failover', icon: Server, perm: 'settings:write' },
     { id: 'staff', label: t.admin.staff, icon: Users, perm: 'staff:manage' },
     { id: 'audit', label: t.admin.audit, icon: ScrollText, perm: 'audit:read' },
   ];
@@ -614,6 +797,23 @@ export function AdminPage() {
 
   return (
     <div className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6 lg:px-8">
+      {adminUser.mustRotatePassword && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#8B3A2E] bg-[#FBF1EF] px-4 py-3 text-xs text-[#8B3A2E]">
+          <span>
+            {isAr
+              ? 'مطلوب أمنياً: يجب تغيير كلمة المرور الافتراضية لحسابك فوراً.'
+              : 'Security requirement: You must rotate your initial password immediately.'}
+          </span>
+          <button
+            type="button"
+            onClick={() => setSecurityModalOpen(true)}
+            className="rounded bg-[#8B3A2E] px-3 py-1.5 font-semibold text-[#FFFFFF]"
+          >
+            {isAr ? 'تغيير كلمة المرور' : 'Change Password'}
+          </button>
+        </div>
+      )}
+
       {authNetworkError && (
         <div className="mb-4 flex items-center justify-between rounded-lg border border-[#D8C9AB] bg-[#FBF8F1] px-4 py-2.5 text-xs text-[#5C4C2E]">
           <span>{authNetworkError}</span>
@@ -627,10 +827,18 @@ export function AdminPage() {
         <div>
           <h1 className="font-display text-3xl font-medium text-[#141412]">{t.admin.title}</h1>
           <p className="mt-1 text-xs text-[#5E5952]">
-            {adminUser.fullName || adminUser.email} · {adminUser.roles.join(', ')}
+            {adminUser.fullName || adminUser.username} (@{adminUser.username}) · {adminUser.roles.join(', ')}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setSecurityModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#E2DDD5] bg-[#FFFFFF] px-3.5 py-2 text-xs font-medium hover:bg-[#EFECE6]"
+          >
+            <UserCircle2 className="h-3.5 w-3.5" />
+            <span>{isAr ? 'أمان الحساب' : 'Account Security'}</span>
+          </button>
           {hasPermission('cache:refresh') && (
             <button
               type="button"
@@ -699,6 +907,8 @@ export function AdminPage() {
                   </div>
                 ))}
               </div>
+
+              <AdminDashboardCharts locale={locale} />
 
               <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
                 <div className="rounded-xl border border-[#E2DDD5] bg-[#FFFFFF] p-5">
@@ -802,21 +1012,46 @@ export function AdminPage() {
                             <div className="inline-flex gap-2">
                               <button
                                 type="button"
-                                onClick={() => openEditProduct(p)}
-                                className="rounded border border-[#E2DDD5] px-2.5 py-1 hover:bg-[#EFECE6]"
+                                onClick={() => setVariantModalProduct(p)}
+                                className="inline-flex items-center gap-1 rounded border border-[#D8C9AB] bg-[#FBF8F1] px-2.5 py-1 text-[#5C4C2E] hover:bg-[#F3EBD8]"
+                                title={isAr ? 'الخيارات والصور' : 'Variants & Images'}
                               >
-                                Edit
+                                <Layers className="h-3 w-3" />
+                                <span>{isAr ? 'خيارات' : 'Variants'}</span>
                               </button>
                               <button
                                 type="button"
-                                onClick={async () => {
-                                  await api.adminDeleteProduct(p.id, csrfToken);
-                                  loadTabData('products');
-                                }}
-                                className="rounded border border-[#E2DDD5] px-2 py-1 text-[#8B3A2E] hover:bg-[#FBF1EF]"
+                                onClick={() => openEditProduct(p)}
+                                className="rounded border border-[#E2DDD5] px-2.5 py-1 hover:bg-[#EFECE6]"
                               >
-                                <Trash2 className="h-3.5 w-3.5" />
+                                {isAr ? 'تعديل' : 'Edit'}
                               </button>
+                              {confirmDeleteProdId === p.id ? (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await api.adminDeleteProduct(p.id, csrfToken);
+                                      setConfirmDeleteProdId(null);
+                                      toast(isAr ? 'تم حذف المنتج.' : 'Product deleted.', 'success');
+                                      await loadTabData('products');
+                                    } catch (err) {
+                                      toast(err instanceof Error ? err.message : 'Delete failed', 'error');
+                                    }
+                                  }}
+                                  className="rounded bg-[#8B3A2E] px-2 py-1 text-[#FFFFFF]"
+                                >
+                                  {isAr ? 'تأكيد' : 'Confirm'}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteProdId(p.id)}
+                                  className="rounded border border-[#E2DDD5] px-2 py-1 text-[#8B3A2E] hover:bg-[#FBF1EF]"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                             </div>
                           )}
                         </td>
@@ -916,9 +1151,13 @@ export function AdminPage() {
                               disabled={isEissa || !hasPermission('brands:write')}
                               checked={b.show_in_marquee}
                               onChange={async (e) => {
-                                await api.adminUpdateBrand(b.id, { ...b, show_in_marquee: e.target.checked }, csrfToken);
-                                await loadTabData('brands');
-                                await refreshCatalogMeta();
+                                try {
+                                  await api.adminUpdateBrand(b.id, { ...b, show_in_marquee: e.target.checked }, csrfToken);
+                                  await loadTabData('brands');
+                                  await refreshCatalogMeta();
+                                } catch (err) {
+                                  toast(err instanceof Error ? err.message : 'Update failed', 'error');
+                                }
                               }}
                               className="accent-[#141412]"
                             />
@@ -929,9 +1168,13 @@ export function AdminPage() {
                               disabled={isEissa || !hasPermission('brands:write')}
                               checked={b.is_active}
                               onChange={async (e) => {
-                                await api.adminUpdateBrand(b.id, { ...b, is_active: e.target.checked }, csrfToken);
-                                await loadTabData('brands');
-                                await refreshCatalogMeta();
+                                try {
+                                  await api.adminUpdateBrand(b.id, { ...b, is_active: e.target.checked }, csrfToken);
+                                  await loadTabData('brands');
+                                  await refreshCatalogMeta();
+                                } catch (err) {
+                                  toast(err instanceof Error ? err.message : 'Update failed', 'error');
+                                }
                               }}
                               className="accent-[#141412]"
                             />
@@ -941,19 +1184,34 @@ export function AdminPage() {
                               <span className="text-[11px] font-semibold text-[#8D7242]">Locked #1</span>
                             ) : (
                               hasPermission('brands:write') &&
-                              (b.product_count ?? 0) === 0 && (
+                              (b.product_count ?? 0) === 0 &&
+                              (confirmDeleteBrandId === b.id ? (
                                 <button
                                   type="button"
                                   onClick={async () => {
-                                    await api.adminDeleteBrand(b.id, csrfToken);
-                                    await loadTabData('brands');
-                                    await refreshCatalogMeta();
+                                    try {
+                                      await api.adminDeleteBrand(b.id, csrfToken);
+                                      setConfirmDeleteBrandId(null);
+                                      toast(isAr ? 'تم حذف الماركة.' : 'Brand deleted.', 'success');
+                                      await loadTabData('brands');
+                                      await refreshCatalogMeta();
+                                    } catch (err) {
+                                      toast(err instanceof Error ? err.message : 'Delete failed', 'error');
+                                    }
                                   }}
+                                  className="rounded bg-[#8B3A2E] px-2 py-1 text-[11px] text-[#FFFFFF]"
+                                >
+                                  {isAr ? 'تأكيد' : 'Confirm'}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteBrandId(b.id)}
                                   className="text-[#8B3A2E] hover:underline"
                                 >
                                   {t.admin.delete}
                                 </button>
-                              )
+                              ))
                             )}
                           </td>
                         </tr>
@@ -971,12 +1229,32 @@ export function AdminPage() {
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
-                    await api.adminCreateCategory(newCat, csrfToken);
-                    setNewCat({ name_en: '', name_ar: '', description_en: '', description_ar: '' });
-                    await loadTabData('categories');
-                    await refreshCatalogMeta();
+                    try {
+                      const payload = {
+                        name_en: newCat.name_en,
+                        name_ar: newCat.name_ar,
+                        description_en: newCat.description_en,
+                        description_ar: newCat.description_ar,
+                        display_order: Math.max(1, parseInt(newCat.display_order, 10) || 10),
+                        parent_id: newCat.parent_id ? parseInt(newCat.parent_id, 10) : null,
+                        is_active: true,
+                      };
+                      if (editingCat) {
+                        await api.adminUpdateCategory(editingCat.id, payload, csrfToken);
+                        toast(isAr ? 'تم تحديث القسم.' : 'Category updated.', 'success');
+                      } else {
+                        await api.adminCreateCategory(payload, csrfToken);
+                        toast(isAr ? 'تم إضافة القسم.' : 'Category created.', 'success');
+                      }
+                      setEditingCat(null);
+                      setNewCat({ name_en: '', name_ar: '', description_en: '', description_ar: '', display_order: '10', parent_id: '' });
+                      await loadTabData('categories');
+                      await refreshCatalogMeta();
+                    } catch (err) {
+                      toast(err instanceof Error ? err.message : 'Save failed', 'error');
+                    }
                   }}
-                  className="grid grid-cols-1 gap-3 rounded-xl border border-[#E2DDD5] bg-[#FFFFFF] p-4 sm:grid-cols-3"
+                  className="grid grid-cols-1 gap-3 rounded-xl border border-[#E2DDD5] bg-[#FFFFFF] p-4 sm:grid-cols-6"
                 >
                   <input
                     required
@@ -992,28 +1270,115 @@ export function AdminPage() {
                     onChange={(e) => setNewCat({ ...newCat, name_ar: e.target.value })}
                     className="rounded border border-[#E2DDD5] px-3 py-2 text-xs"
                   />
+                  <select
+                    value={newCat.parent_id}
+                    onChange={(e) => setNewCat({ ...newCat, parent_id: e.target.value })}
+                    className="rounded border border-[#E2DDD5] px-3 py-2 text-xs"
+                  >
+                    <option value="">{isAr ? 'قسم رئيسي' : 'Top-level'}</option>
+                    {categories
+                      .filter((c) => c.id !== editingCat?.id)
+                      .map((c) => (
+                        <option key={c.id} value={String(c.id)}>
+                          {isAr ? c.name_ar : c.name_en}
+                        </option>
+                      ))}
+                  </select>
+                  <input
+                    type="number"
+                    min={1}
+                    placeholder="Order"
+                    value={newCat.display_order}
+                    onChange={(e) => setNewCat({ ...newCat, display_order: e.target.value })}
+                    className="rounded border border-[#E2DDD5] px-3 py-2 text-xs tabular-nums"
+                  />
                   <button type="submit" className="rounded bg-[#141412] px-4 py-2 text-xs font-medium text-[#FFFFFF]">
-                    {t.admin.addCategory}
+                    {editingCat ? (isAr ? 'تحديث' : 'Update') : t.admin.addCategory}
                   </button>
+                  {editingCat && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingCat(null);
+                        setNewCat({ name_en: '', name_ar: '', description_en: '', description_ar: '', display_order: '10', parent_id: '' });
+                      }}
+                      className="rounded border border-[#E2DDD5] px-3 py-2 text-xs"
+                    >
+                      {t.admin.cancel}
+                    </button>
+                  )}
                 </form>
               )}
               <div className="overflow-x-auto rounded-xl border border-[#E2DDD5] bg-[#FFFFFF]">
                 <table className="w-full text-xs">
                   <thead className="border-b border-[#E2DDD5] bg-[#F7F5F2] text-[#5E5952]">
                     <tr>
+                      <th className="px-4 py-3 text-start">Order</th>
                       <th className="px-4 py-3 text-start">Slug</th>
                       <th className="px-4 py-3 text-start">EN</th>
                       <th className="px-4 py-3 text-start">AR</th>
                       <th className="px-4 py-3 text-end">Products</th>
+                      <th className="px-4 py-3 text-end">{t.admin.actions}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EFECE6]">
                     {categories.map((c) => (
                       <tr key={c.id}>
+                        <td className="px-4 py-3 tabular-nums">{c.display_order}</td>
                         <td className="px-4 py-3 font-mono">{c.slug}</td>
                         <td className="px-4 py-3 font-medium">{c.name_en}</td>
                         <td className="px-4 py-3">{c.name_ar}</td>
                         <td className="px-4 py-3 text-end tabular-nums">{c.product_count ?? 0}</td>
+                        <td className="px-4 py-3 text-end">
+                          {hasPermission('categories:write') && (
+                            <div className="inline-flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCat(c);
+                                  setNewCat({
+                                    name_en: c.name_en,
+                                    name_ar: c.name_ar,
+                                    description_en: c.description_en || '',
+                                    description_ar: c.description_ar || '',
+                                    display_order: String(c.display_order || 10),
+                                    parent_id: c.parent_id ? String(c.parent_id) : '',
+                                  });
+                                }}
+                                className="rounded border border-[#E2DDD5] px-2.5 py-1 hover:bg-[#EFECE6]"
+                              >
+                                {isAr ? 'تعديل' : 'Edit'}
+                              </button>
+                              {confirmDeleteCatId === c.id ? (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await api.adminDeleteCategory(c.id, csrfToken);
+                                      setConfirmDeleteCatId(null);
+                                      toast(isAr ? 'تم حذف القسم.' : 'Category deleted.', 'success');
+                                      await loadTabData('categories');
+                                      await refreshCatalogMeta();
+                                    } catch (err) {
+                                      toast(err instanceof Error ? err.message : 'Delete failed', 'error');
+                                    }
+                                  }}
+                                  className="rounded bg-[#8B3A2E] px-2 py-1 text-[#FFFFFF]"
+                                >
+                                  {isAr ? 'تأكيد' : 'Confirm'}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteCatId(c.id)}
+                                  className="rounded border border-[#E2DDD5] p-1 text-[#8B3A2E] hover:bg-[#FBF1EF]"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -1024,25 +1389,36 @@ export function AdminPage() {
 
           {activeTab === 'orders' && (
             <div className="space-y-4">
-              <div className="flex flex-wrap gap-3">
-                <input
-                  value={orderSearch}
-                  onChange={(e) => setOrderSearch(e.target.value)}
-                  placeholder="Order #, Name, Phone..."
-                  className="rounded-md border border-[#E2DDD5] bg-[#FFFFFF] px-3 py-2 text-xs"
-                />
-                <select
-                  value={orderStatusFilter}
-                  onChange={(e) => setOrderStatusFilter(e.target.value)}
-                  className="rounded-md border border-[#E2DDD5] bg-[#FFFFFF] px-3 py-2 text-xs"
-                >
-                  <option value="">All Statuses</option>
-                  {ORDER_STATUSES.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </select>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap gap-3">
+                  <input
+                    value={orderSearch}
+                    onChange={(e) => setOrderSearch(e.target.value)}
+                    placeholder="Order #, Name, Phone..."
+                    className="rounded-md border border-[#E2DDD5] bg-[#FFFFFF] px-3 py-2 text-xs"
+                  />
+                  <select
+                    value={orderStatusFilter}
+                    onChange={(e) => setOrderStatusFilter(e.target.value)}
+                    className="rounded-md border border-[#E2DDD5] bg-[#FFFFFF] px-3 py-2 text-xs"
+                  >
+                    <option value="">All Statuses</option>
+                    {ORDER_STATUSES.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {hasPermission('excel:export') && (
+                  <a
+                    href={api.adminExcelExportUrl('orders', 'csv')}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[#E2DDD5] bg-[#FFFFFF] px-3 py-2 text-xs font-medium hover:bg-[#EFECE6]"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>{isAr ? 'تصدير CSV' : 'Export CSV'}</span>
+                  </a>
+                )}
               </div>
               <div className="space-y-3">
                 {orders.map((o) => {
@@ -1059,65 +1435,160 @@ export function AdminPage() {
                           <p className="mt-0.5 text-[#4A4640]">
                             {o.customer_name} · {o.phone} · {o.country_code}
                           </p>
+                          {o.address && (o.address.city || o.address.address) && (
+                            <p className="mt-0.5 text-[11px] text-[#7D766D]">
+                              {[o.address.city, o.address.address, o.address.postalCode].filter(Boolean).join(', ')}
+                            </p>
+                          )}
+                          {o.notes && (
+                            <p className="mt-0.5 text-[11px] italic text-[#5E5952]">Note: {o.notes}</p>
+                          )}
                           <p className="mt-1 font-semibold tabular-nums text-[#141412]">
                             {formatEGP(o.total_piastres ?? 0, locale)} ({o.payment_method})
                           </p>
                         </div>
 
-                        {hasPermission('orders:write') && o.id && (
-                          <div className="flex flex-wrap gap-2">
-                            <select
-                              aria-label="Order status"
-                              value={o.status}
-                              onChange={async (e) => {
-                                await api.adminUpdateOrderStatus(o.id!, { status: e.target.value }, csrfToken);
-                                loadTabData('orders');
+                        <div className="flex flex-wrap items-center gap-2">
+                          {hasPermission('orders:write') && o.id && (
+                            <>
+                              <select
+                                aria-label="Order status"
+                                value={o.status}
+                                onChange={async (e) => {
+                                  try {
+                                    await api.adminUpdateOrderStatus(o.id!, { status: e.target.value }, csrfToken);
+                                    toast(isAr ? 'تم تحديث حالة الطلب.' : 'Order status updated.', 'success');
+                                    await loadTabData('orders');
+                                  } catch (err) {
+                                    toast(err instanceof Error ? err.message : 'Update failed', 'error');
+                                  }
+                                }}
+                                className="rounded border border-[#E2DDD5] px-2.5 py-1.5"
+                              >
+                                {ORDER_STATUSES.map((s) => (
+                                  <option key={s} value={s}>
+                                    Order: {s}
+                                  </option>
+                                ))}
+                              </select>
+                              <select
+                                aria-label="Payment status"
+                                value={String(o.payment_status || 'pending')}
+                                onChange={async (e) => {
+                                  try {
+                                    await api.adminUpdateOrderStatus(o.id!, { payment_status: e.target.value }, csrfToken);
+                                    toast(isAr ? 'تم تحديث حالة الدفع.' : 'Payment status updated.', 'success');
+                                    await loadTabData('orders');
+                                  } catch (err) {
+                                    toast(err instanceof Error ? err.message : 'Update failed', 'error');
+                                  }
+                                }}
+                                className="rounded border border-[#E2DDD5] px-2.5 py-1.5"
+                              >
+                                {PAYMENT_STATUSES.map((s) => (
+                                  <option key={s} value={s}>
+                                    Pay: {s}
+                                  </option>
+                                ))}
+                              </select>
+                              <select
+                                aria-label="Rx status"
+                                value={String(o.prescription_status || 'not_required')}
+                                onChange={async (e) => {
+                                  try {
+                                    await api.adminUpdateOrderStatus(
+                                      o.id!,
+                                      { prescription_status: e.target.value },
+                                      csrfToken
+                                    );
+                                    toast(isAr ? 'تم تحديث حالة الوصفة.' : 'Rx status updated.', 'success');
+                                    await loadTabData('orders');
+                                  } catch (err) {
+                                    toast(err instanceof Error ? err.message : 'Update failed', 'error');
+                                  }
+                                }}
+                                className="rounded border border-[#E2DDD5] px-2.5 py-1.5"
+                              >
+                                {RX_STATUSES.map((s) => (
+                                  <option key={s} value={s}>
+                                    Rx: {s}
+                                  </option>
+                                ))}
+                              </select>
+                            </>
+                          )}
+                          {o.id && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  const res = await api.adminGetOrderHistory(o.id!);
+                                  setOrderHistoryModal({ orderNumber: String(o.order_number || o.id), history: res.history });
+                                } catch (err) {
+                                  toast(err instanceof Error ? err.message : 'Failed to load history', 'error');
+                                }
                               }}
-                              className="rounded border border-[#E2DDD5] px-2.5 py-1.5"
+                              className="inline-flex items-center gap-1 rounded border border-[#E2DDD5] px-2.5 py-1.5 hover:bg-[#EFECE6]"
                             >
-                              {ORDER_STATUSES.map((s) => (
-                                <option key={s} value={s}>
-                                  Order: {s}
-                                </option>
-                              ))}
-                            </select>
-                            <select
-                              aria-label="Payment status"
-                              value={String(o.payment_status || 'pending')}
-                              onChange={async (e) => {
-                                await api.adminUpdateOrderStatus(o.id!, { payment_status: e.target.value }, csrfToken);
-                                loadTabData('orders');
-                              }}
-                              className="rounded border border-[#E2DDD5] px-2.5 py-1.5"
-                            >
-                              {PAYMENT_STATUSES.map((s) => (
-                                <option key={s} value={s}>
-                                  Pay: {s}
-                                </option>
-                              ))}
-                            </select>
-                            <select
-                              aria-label="Rx status"
-                              value={String(o.prescription_status || 'not_required')}
-                              onChange={async (e) => {
-                                await api.adminUpdateOrderStatus(
+                              <History className="h-3.5 w-3.5" />
+                              <span>{isAr ? 'السجل' : 'History'}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => window.print()}
+                            className="inline-flex items-center gap-1 rounded border border-[#E2DDD5] px-2.5 py-1.5 hover:bg-[#EFECE6]"
+                            title={isAr ? 'طباعة' : 'Print'}
+                          >
+                            <Printer className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {o.items && o.items.length > 0 && (
+                        <ul className="mt-3 divide-y divide-[#EFECE6] rounded border border-[#EFECE6] bg-[#F7F5F2] px-3 py-1 text-[11px]">
+                          {o.items.map((it, idx) => (
+                            <li key={idx} className="flex justify-between py-1.5">
+                              <span>
+                                {isAr ? it.product_name_ar || it.nameAr : it.product_name_en || it.nameEn} × {it.quantity}
+                                {(it.variant_label || it.variantLabel) ? ` (${it.variant_label || it.variantLabel})` : ''}
+                              </span>
+                              <span className="tabular-nums font-medium">
+                                {formatEGP(it.line_total_piastres ?? it.lineTotalPiastres ?? 0, locale)}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+
+                      {hasPermission('payments:write') && o.id && (
+                        <div className="mt-3 flex flex-wrap items-center gap-2">
+                          <input
+                            value={payRefDrafts[o.id] || ''}
+                            onChange={(e) => setPayRefDrafts((p) => ({ ...p, [o.id!]: e.target.value }))}
+                            placeholder={isAr ? 'مرجع التحويل / الدفع الخارجي' : 'External Payment Reference'}
+                            className="rounded border border-[#E2DDD5] bg-[#F7F5F2] px-2.5 py-1 text-[11px]"
+                          />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await api.adminUpdatePayment(
                                   o.id!,
-                                  { prescription_status: e.target.value },
+                                  { external_reference: payRefDrafts[o.id!] || '' },
                                   csrfToken
                                 );
-                                loadTabData('orders');
-                              }}
-                              className="rounded border border-[#E2DDD5] px-2.5 py-1.5"
-                            >
-                              {RX_STATUSES.map((s) => (
-                                <option key={s} value={s}>
-                                  Rx: {s}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        )}
-                      </div>
+                                toast(isAr ? 'تم حفظ مرجع الدفع.' : 'Payment reference saved.', 'success');
+                              } catch (err) {
+                                toast(err instanceof Error ? err.message : 'Save failed', 'error');
+                              }
+                            }}
+                            className="rounded border border-[#141412] px-2.5 py-1 text-[11px] font-medium"
+                          >
+                            {isAr ? 'حفظ المرجع' : 'Save Ref'}
+                          </button>
+                        </div>
+                      )}
 
                       {rxObj && hasPermission('orders:read_rx') && (
                         <div className="mt-3 rounded border border-[#D8C9AB] bg-[#FBF8F1] p-3 text-[11px] text-[#5C4C2E]">
@@ -1140,8 +1611,12 @@ export function AdminPage() {
                                 <button
                                   type="button"
                                   onClick={async () => {
-                                    const res = await api.adminIssueRxLink(rxUploadId, csrfToken);
-                                    setRxLinkMap((prev) => ({ ...prev, [rxUploadId]: res.url }));
+                                    try {
+                                      const res = await api.adminIssueRxLink(rxUploadId, csrfToken);
+                                      setRxLinkMap((prev) => ({ ...prev, [rxUploadId]: res.url }));
+                                    } catch (err) {
+                                      toast(err instanceof Error ? err.message : 'Failed to issue link', 'error');
+                                    }
                                   }}
                                   className="font-semibold underline"
                                 >
@@ -1161,6 +1636,23 @@ export function AdminPage() {
 
           {activeTab === 'inventory' && (
             <div className="space-y-6">
+              <div className="flex flex-wrap items-center gap-3">
+                <input
+                  value={inventorySearch}
+                  onChange={(e) => setInventorySearch(e.target.value)}
+                  placeholder={isAr ? 'بحث في المخزون...' : 'Filter inventory...'}
+                  className="rounded-md border border-[#E2DDD5] bg-[#FFFFFF] px-3 py-2 text-xs"
+                />
+                <label className="flex items-center gap-2 text-xs text-[#4A4640]">
+                  <input
+                    type="checkbox"
+                    checked={lowStockOnly}
+                    onChange={(e) => setLowStockOnly(e.target.checked)}
+                    className="accent-[#141412]"
+                  />
+                  <span>{isAr ? 'مخزون منخفض فقط (≤ 5)' : 'Low stock only (≤ 5)'}</span>
+                </label>
+              </div>
               <div className="overflow-x-auto rounded-xl border border-[#E2DDD5] bg-[#FFFFFF]">
                 <table className="w-full text-xs">
                   <thead className="border-b border-[#E2DDD5] bg-[#F7F5F2] text-[#5E5952]">
@@ -1172,54 +1664,71 @@ export function AdminPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EFECE6]">
-                    {products.slice(0, 20).map((p) => {
-                      const entry = stockDelta[p.id] || { delta: '', reason: '' };
-                      return (
-                        <tr key={p.id}>
-                          <td className="px-4 py-2.5 font-medium">{locale === 'ar' ? p.name_ar : p.name_en}</td>
-                          <td className="px-4 py-2.5 text-end tabular-nums font-semibold">{p.stock}</td>
-                          <td className="px-4 py-2.5">
-                            <div className="flex gap-2">
-                              <input
-                                type="number"
-                                placeholder="+/-"
-                                value={entry.delta}
-                                onChange={(e) =>
-                                  setStockDelta((prev) => ({ ...prev, [p.id]: { ...entry, delta: e.target.value } }))
-                                }
-                                className="w-20 rounded border border-[#E2DDD5] px-2 py-1 tabular-nums"
-                              />
-                              <input
-                                placeholder={t.admin.reason}
-                                value={entry.reason}
-                                onChange={(e) =>
-                                  setStockDelta((prev) => ({ ...prev, [p.id]: { ...entry, reason: e.target.value } }))
-                                }
-                                className="flex-1 rounded border border-[#E2DDD5] px-2 py-1"
-                              />
-                            </div>
-                          </td>
-                          <td className="px-4 py-2.5 text-end">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const d = parseInt(entry.delta, 10);
-                                if (!d) return;
-                                await api.adminAdjustStock(
-                                  { productId: p.id, delta: d, reason: entry.reason || 'Manual adjustment' },
-                                  csrfToken
-                                );
-                                setStockDelta((prev) => ({ ...prev, [p.id]: { delta: '', reason: '' } }));
-                                loadTabData('inventory');
-                              }}
-                              className="rounded bg-[#141412] px-3 py-1 text-[#FFFFFF]"
-                            >
-                              {t.admin.adjustStock}
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
+                    {products
+                      .filter((p) => {
+                        if (lowStockOnly && p.stock > 5) return false;
+                        if (!inventorySearch.trim()) return true;
+                        const q = inventorySearch.toLowerCase();
+                        return p.name_en.toLowerCase().includes(q) || p.name_ar.toLowerCase().includes(q) || (p.sku || '').toLowerCase().includes(q);
+                      })
+                      .map((p) => {
+                        const entry = stockDelta[p.id] || { delta: '', reason: '' };
+                        return (
+                          <tr key={p.id}>
+                            <td className="px-4 py-2.5 font-medium">
+                              {locale === 'ar' ? p.name_ar : p.name_en}
+                              {p.sku && <span className="ms-2 font-mono text-[10px] text-[#7D766D]">{p.sku}</span>}
+                            </td>
+                            <td className={`px-4 py-2.5 text-end tabular-nums font-semibold ${p.stock <= 5 ? 'text-[#8B3A2E]' : ''}`}>
+                              {p.stock}
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <div className="flex gap-2">
+                                <input
+                                  type="number"
+                                  placeholder="+/-"
+                                  value={entry.delta}
+                                  onChange={(e) =>
+                                    setStockDelta((prev) => ({ ...prev, [p.id]: { ...entry, delta: e.target.value } }))
+                                  }
+                                  className="w-20 rounded border border-[#E2DDD5] px-2 py-1 tabular-nums"
+                                />
+                                <input
+                                  placeholder={t.admin.reason}
+                                  value={entry.reason}
+                                  onChange={(e) =>
+                                    setStockDelta((prev) => ({ ...prev, [p.id]: { ...entry, reason: e.target.value } }))
+                                  }
+                                  className="flex-1 rounded border border-[#E2DDD5] px-2 py-1"
+                                />
+                              </div>
+                            </td>
+                            <td className="px-4 py-2.5 text-end">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const d = parseInt(entry.delta, 10);
+                                  if (!d) return;
+                                  try {
+                                    await api.adminAdjustStock(
+                                      { productId: p.id, delta: d, reason: entry.reason || 'Manual adjustment' },
+                                      csrfToken
+                                    );
+                                    setStockDelta((prev) => ({ ...prev, [p.id]: { delta: '', reason: '' } }));
+                                    toast(isAr ? 'تم تعديل المخزون.' : 'Stock adjusted.', 'success');
+                                    await loadTabData('inventory');
+                                  } catch (err) {
+                                    toast(err instanceof Error ? err.message : 'Stock adjustment failed', 'error');
+                                  }
+                                }}
+                                className="rounded bg-[#141412] px-3 py-1 text-[#FFFFFF]"
+                              >
+                                {t.admin.adjustStock}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                   </tbody>
                 </table>
               </div>
@@ -1238,6 +1747,45 @@ export function AdminPage() {
                 </ul>
               </div>
             </div>
+          )}
+
+          {activeTab === 'promotions' && hasPermission('promotions:write') && (
+            <AdminPromotionsPanel locale={locale} csrfToken={csrfToken} toast={panelToast} />
+          )}
+
+          {activeTab === 'customers' && hasPermission('customers:read') && (
+            <AdminCustomersPanel
+              locale={locale}
+              csrfToken={csrfToken}
+              canManageNewsletter={hasPermission('newsletter:manage')}
+              toast={panelToast}
+            />
+          )}
+
+          {activeTab === 'integrations' && hasPermission('integrations:manage') && (
+            <AdminIntegrationsPanel locale={locale} csrfToken={csrfToken} toast={panelToast} />
+          )}
+
+          {activeTab === 'excel' && hasPermission('excel:export') && (
+            <AdminExcelPanel
+              locale={locale}
+              csrfToken={csrfToken}
+              canImport={hasPermission('excel:import')}
+              toast={panelToast}
+            />
+          )}
+
+          {activeTab === 'backups' && hasPermission('backup:manage') && (
+            <AdminBackupPanel
+              locale={locale}
+              csrfToken={csrfToken}
+              isOwner={adminUser.roles.includes('owner')}
+              toast={panelToast}
+            />
+          )}
+
+          {activeTab === 'hosting' && hasPermission('settings:write') && (
+            <AdminHostingPanel locale={locale} csrfToken={csrfToken} toast={panelToast} />
           )}
 
           {activeTab === 'shipping' && (
@@ -1304,25 +1852,77 @@ export function AdminPage() {
                 fields={['email', 'phone', 'whatsapp', 'instagram', 'facebook', 'hoursEn', 'hoursAr']}
                 onSave={(val) => handleSaveSettingKey('contact_social', val)}
               />
+              <div className="rounded-xl border border-[#E2DDD5] bg-[#FFFFFF] p-5 text-xs space-y-3">
+                <h2 className="font-display text-xl text-[#141412]">
+                  {isAr ? 'تفعيل طرق الدفع' : 'Payment Method Toggles'}
+                </h2>
+                <div className="flex flex-wrap gap-6">
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={adminSettings.payment_config?.codEnabled !== false}
+                      onChange={async (e) => {
+                        const next = { ...adminSettings.payment_config, codEnabled: e.target.checked };
+                        setAdminSettings((s) => ({ ...s, payment_config: next }));
+                        await handleSaveSettingKey('payment_config', next as Record<string, unknown>);
+                      }}
+                      className="accent-[#141412]"
+                    />
+                    <span>{isAr ? 'الدفع عند الاستلام (COD)' : 'Cash on Delivery (COD)'}</span>
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={adminSettings.payment_config?.bankTransferEnabled !== false}
+                      onChange={async (e) => {
+                        const next = { ...adminSettings.payment_config, bankTransferEnabled: e.target.checked };
+                        setAdminSettings((s) => ({ ...s, payment_config: next }));
+                        await handleSaveSettingKey('payment_config', next as Record<string, unknown>);
+                      }}
+                      className="accent-[#141412]"
+                    />
+                    <span>{isAr ? 'التحويل البنكي' : 'Bank Transfer'}</span>
+                  </label>
+                </div>
+              </div>
               <SettingsEditor
                 title="Bank Transfer Instructions"
                 data={(adminSettings.payment_config || {}) as Record<string, unknown>}
                 fields={['bankName', 'accountName', 'iban', 'instructionsEn', 'instructionsAr']}
                 onSave={(val) =>
                   handleSaveSettingKey('payment_config', {
-                    ...adminSettings.payment_config,
+                    codEnabled: adminSettings.payment_config?.codEnabled !== false,
+                    bankTransferEnabled: adminSettings.payment_config?.bankTransferEnabled !== false,
+                    paymobEnabled: Boolean(adminSettings.payment_config?.paymobEnabled),
                     ...val,
-                    codEnabled: true,
-                    bankTransferEnabled: true,
-                    paymobEnabled: false,
                   })
                 }
               />
+              <div className="rounded-xl border border-[#E2DDD5] bg-[#FFFFFF] p-5 text-xs">
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={adminSettings.homepage_banner?.enabled !== false}
+                    onChange={async (e) => {
+                      const next = { ...adminSettings.homepage_banner, enabled: e.target.checked };
+                      setAdminSettings((s) => ({ ...s, homepage_banner: next }));
+                      await handleSaveSettingKey('homepage_banner', next as Record<string, unknown>);
+                    }}
+                    className="accent-[#141412]"
+                  />
+                  <span className="font-medium">{isAr ? 'إظهار شريط الإعلانات العلوي' : 'Show Homepage Announcement Banner'}</span>
+                </label>
+              </div>
               <SettingsEditor
                 title="Homepage Announcement Banner"
                 data={(adminSettings.homepage_banner || {}) as Record<string, unknown>}
                 fields={['textEn', 'textAr']}
-                onSave={(val) => handleSaveSettingKey('homepage_banner', { enabled: true, ...val })}
+                onSave={(val) =>
+                  handleSaveSettingKey('homepage_banner', {
+                    enabled: adminSettings.homepage_banner?.enabled !== false,
+                    ...val,
+                  })
+                }
               />
             </div>
           )}
@@ -1333,20 +1933,35 @@ export function AdminPage() {
                 onSubmit={async (e) => {
                   e.preventDefault();
                   try {
-                    await api.adminCreateStaff(newStaff, csrfToken);
-                    setNewStaff({ email: '', fullName: '', password: '', role: 'catalog_staff' });
-                    toast('Staff member created.', 'success');
+                    await api.adminCreateStaff(
+                      {
+                        username: newStaff.username.trim(),
+                        email: newStaff.email.trim() || undefined,
+                        fullName: newStaff.fullName.trim(),
+                        password: newStaff.password,
+                        role: newStaff.role,
+                      },
+                      csrfToken
+                    );
+                    setNewStaff({ username: '', email: '', fullName: '', password: '', role: 'catalog_staff' });
+                    toast(isAr ? 'تم إنشاء حساب الموظف.' : 'Staff member created.', 'success');
                     loadTabData('staff');
                   } catch (err) {
                     toast(err instanceof Error ? err.message : 'Failed', 'error');
                   }
                 }}
-                className="grid grid-cols-1 gap-3 rounded-xl border border-[#E2DDD5] bg-[#FFFFFF] p-4 sm:grid-cols-5"
+                className="grid grid-cols-1 gap-3 rounded-xl border border-[#E2DDD5] bg-[#FFFFFF] p-4 sm:grid-cols-6"
               >
                 <input
                   required
+                  placeholder={isAr ? 'اسم المستخدم' : 'Username'}
+                  value={newStaff.username}
+                  onChange={(e) => setNewStaff({ ...newStaff, username: e.target.value })}
+                  className="rounded border border-[#E2DDD5] px-3 py-2 text-xs"
+                />
+                <input
                   type="email"
-                  placeholder="Email"
+                  placeholder={isAr ? 'البريد (اختياري)' : 'Email (optional)'}
                   value={newStaff.email}
                   onChange={(e) => setNewStaff({ ...newStaff, email: e.target.value })}
                   className="rounded border border-[#E2DDD5] px-3 py-2 text-xs"
@@ -1388,7 +2003,7 @@ export function AdminPage() {
                   <thead className="border-b border-[#E2DDD5] bg-[#F7F5F2] text-[#5E5952]">
                     <tr>
                       <th className="px-4 py-3 text-start">Name</th>
-                      <th className="px-4 py-3 text-start">Email</th>
+                      <th className="px-4 py-3 text-start">Username / Email</th>
                       <th className="px-4 py-3 text-start">Role</th>
                       <th className="px-4 py-3 text-end">Active</th>
                     </tr>
@@ -1397,14 +2012,21 @@ export function AdminPage() {
                     {staffList.map((s) => (
                       <tr key={s.id}>
                         <td className="px-4 py-3 font-medium">{s.fullName || s.username}</td>
-                        <td className="px-4 py-3 text-[#5E5952]">{s.email}</td>
+                        <td className="px-4 py-3 text-[#5E5952]">
+                          @{s.username}{s.email ? ` · ${s.email}` : ''}
+                        </td>
                         <td className="px-4 py-3">
                           <select
                             disabled={s.id === adminUser.id}
                             value={s.roles[0] || 'support_staff'}
                             onChange={async (e) => {
-                              await api.adminUpdateStaff(s.id, { role: e.target.value }, csrfToken);
-                              loadTabData('staff');
+                              try {
+                                await api.adminUpdateStaff(s.id, { role: e.target.value }, csrfToken);
+                                toast(isAr ? 'تم تحديث الصلاحية.' : 'Role updated.', 'success');
+                                await loadTabData('staff');
+                              } catch (err) {
+                                toast(err instanceof Error ? err.message : 'Update failed', 'error');
+                              }
                             }}
                             className="rounded border border-[#E2DDD5] px-2 py-1"
                           >
@@ -1421,8 +2043,12 @@ export function AdminPage() {
                             disabled={s.id === adminUser.id}
                             checked={s.isActive}
                             onChange={async (e) => {
-                              await api.adminUpdateStaff(s.id, { isActive: e.target.checked }, csrfToken);
-                              loadTabData('staff');
+                              try {
+                                await api.adminUpdateStaff(s.id, { isActive: e.target.checked }, csrfToken);
+                                await loadTabData('staff');
+                              } catch (err) {
+                                toast(err instanceof Error ? err.message : 'Update failed', 'error');
+                              }
                             }}
                             className="accent-[#141412]"
                           />
@@ -1589,6 +2215,66 @@ export function AdminPage() {
                 onChange={(e) => setPForm({ ...pForm, description_ar: e.target.value })}
                 className="rounded border border-[#E2DDD5] bg-[#FFFFFF] px-3 py-2 sm:col-span-2"
               />
+              <input
+                placeholder="SKU (e.g. EA-SUN-001)"
+                value={pForm.sku}
+                onChange={(e) => setPForm({ ...pForm, sku: e.target.value })}
+                className="rounded border border-[#E2DDD5] bg-[#FFFFFF] px-3 py-2 font-mono"
+              />
+              <input
+                type="text"
+                placeholder="Cost Price (EGP)"
+                value={pForm.cost_egp}
+                onChange={(e) => setPForm({ ...pForm, cost_egp: e.target.value })}
+                className="rounded border border-[#E2DDD5] bg-[#FFFFFF] px-3 py-2 tabular-nums"
+              />
+              <select
+                value={pForm.gender}
+                onChange={(e) => setPForm({ ...pForm, gender: e.target.value })}
+                className="rounded border border-[#E2DDD5] bg-[#FFFFFF] px-3 py-2"
+              >
+                <option value="unisex">unisex</option>
+                <option value="men">men</option>
+                <option value="women">women</option>
+              </select>
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="flex items-center gap-1.5">
+                  <input type="checkbox" checked={pForm.is_featured} onChange={(e) => setPForm({ ...pForm, is_featured: e.target.checked })} className="accent-[#141412]" />
+                  <span>Featured</span>
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input type="checkbox" checked={pForm.is_new} onChange={(e) => setPForm({ ...pForm, is_new: e.target.checked })} className="accent-[#141412]" />
+                  <span>New</span>
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input type="checkbox" checked={pForm.is_bestseller} onChange={(e) => setPForm({ ...pForm, is_bestseller: e.target.checked })} className="accent-[#141412]" />
+                  <span>Bestseller</span>
+                </label>
+              </div>
+              <input
+                placeholder="SEO Title (EN)"
+                value={pForm.seo_title_en}
+                onChange={(e) => setPForm({ ...pForm, seo_title_en: e.target.value })}
+                className="rounded border border-[#E2DDD5] bg-[#FFFFFF] px-3 py-2"
+              />
+              <input
+                placeholder="عنوان SEO (AR)"
+                value={pForm.seo_title_ar}
+                onChange={(e) => setPForm({ ...pForm, seo_title_ar: e.target.value })}
+                className="rounded border border-[#E2DDD5] bg-[#FFFFFF] px-3 py-2"
+              />
+              <input
+                placeholder="SEO Description (EN)"
+                value={pForm.seo_description_en}
+                onChange={(e) => setPForm({ ...pForm, seo_description_en: e.target.value })}
+                className="rounded border border-[#E2DDD5] bg-[#FFFFFF] px-3 py-2"
+              />
+              <input
+                placeholder="وصف SEO (AR)"
+                value={pForm.seo_description_ar}
+                onChange={(e) => setPForm({ ...pForm, seo_description_ar: e.target.value })}
+                className="rounded border border-[#E2DDD5] bg-[#FFFFFF] px-3 py-2"
+              />
               <label className="flex items-center gap-2">
                 <input
                   type="checkbox"
@@ -1621,6 +2307,118 @@ export function AdminPage() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Variants & Images Modal */}
+      {variantModalProduct && (
+        <AdminVariantsModal
+          product={variantModalProduct}
+          locale={locale}
+          csrfToken={csrfToken}
+          onClose={() => setVariantModalProduct(null)}
+          onUpdated={() => loadTabData('products')}
+          toast={panelToast}
+        />
+      )}
+
+      {/* Order Status History Modal */}
+      {orderHistoryModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#141412]/50 p-4">
+          <div className="max-h-[80vh] w-full max-w-lg overflow-y-auto rounded-xl bg-[#FFFFFF] p-6 text-xs">
+            <div className="flex items-center justify-between border-b border-[#E2DDD5] pb-3">
+              <h3 className="font-display text-xl">
+                {isAr ? 'سجل حالة الطلب' : 'Order Status History'}: {orderHistoryModal.orderNumber}
+              </h3>
+              <button type="button" onClick={() => setOrderHistoryModal(null)}>
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {orderHistoryModal.history.length === 0 ? (
+              <p className="py-6 text-center text-[#7D766D]">{isAr ? 'لا توجد تغييرات مسجلة.' : 'No transitions logged yet.'}</p>
+            ) : (
+              <ul className="mt-3 divide-y divide-[#EFECE6]">
+                {orderHistoryModal.history.map((h) => (
+                  <li key={h.id} className="py-2.5">
+                    <p className="font-medium text-[#141412]">
+                      {h.from_status || '—'} → <span className="text-[#8D7242]">{h.to_status}</span>
+                    </p>
+                    {h.note && <p className="text-[#5E5952]">{h.note}</p>}
+                    <p className="text-[10px] text-[#7D766D]">
+                      {h.actor_email} · {h.created_at}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Account Security Modal (Username/Profile + Password Rotation) */}
+      {securityModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#141412]/50 p-4">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-xl bg-[#F7F5F2] p-6 text-xs space-y-5">
+            <div className="flex items-center justify-between border-b border-[#E2DDD5] pb-3">
+              <h3 className="font-display text-2xl">{isAr ? 'أمان الحساب' : 'Account Security'}</h3>
+              <button type="button" onClick={() => setSecurityModalOpen(false)}>
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleChangePassword} className="space-y-3 rounded-lg border border-[#E2DDD5] bg-[#FFFFFF] p-4">
+              <h4 className="font-semibold text-[#141412]">{isAr ? 'تغيير كلمة المرور' : 'Change Password'}</h4>
+              <input
+                required
+                type="password"
+                autoComplete="current-password"
+                placeholder={isAr ? 'كلمة المرور الحالية' : 'Current Password'}
+                value={secCurrentPw}
+                onChange={(e) => setSecCurrentPw(e.target.value)}
+                className="w-full rounded border border-[#E2DDD5] px-3 py-2"
+              />
+              <input
+                required
+                type="password"
+                minLength={10}
+                autoComplete="new-password"
+                placeholder={isAr ? 'كلمة المرور الجديدة (10+ أحرف)' : 'New Password (10+ chars)'}
+                value={secNewPw}
+                onChange={(e) => setSecNewPw(e.target.value)}
+                className="w-full rounded border border-[#E2DDD5] px-3 py-2"
+              />
+              <button type="submit" disabled={secBusy} className="w-full rounded bg-[#141412] py-2 font-medium text-[#FFFFFF] disabled:opacity-50">
+                {isAr ? 'تحديث كلمة المرور وإلغاء الجلسات السابقة' : 'Rotate Password & Revoke Old Sessions'}
+              </button>
+            </form>
+
+            <form onSubmit={handleUpdateProfile} className="space-y-3 rounded-lg border border-[#E2DDD5] bg-[#FFFFFF] p-4">
+              <h4 className="font-semibold text-[#141412]">{isAr ? 'تحديث اسم المستخدم والبيانات' : 'Update Username & Profile'}</h4>
+              <input
+                required
+                placeholder={isAr ? 'اسم المستخدم' : 'Username'}
+                value={secUsername}
+                onChange={(e) => setSecUsername(e.target.value)}
+                className="w-full rounded border border-[#E2DDD5] px-3 py-2"
+              />
+              <input
+                placeholder={isAr ? 'الاسم الكامل' : 'Full Name'}
+                value={secFullName}
+                onChange={(e) => setSecFullName(e.target.value)}
+                className="w-full rounded border border-[#E2DDD5] px-3 py-2"
+              />
+              <input
+                type="email"
+                placeholder={isAr ? 'البريد الإلكتروني (اختياري)' : 'Email (optional)'}
+                value={secEmail}
+                onChange={(e) => setSecEmail(e.target.value)}
+                className="w-full rounded border border-[#E2DDD5] px-3 py-2"
+              />
+              <button type="submit" disabled={secBusy} className="w-full rounded border border-[#141412] py-2 font-medium text-[#141412] hover:bg-[#EFECE6] disabled:opacity-50">
+                {isAr ? 'حفظ البيانات' : 'Save Profile'}
+              </button>
+            </form>
+          </div>
         </div>
       )}
     </div>

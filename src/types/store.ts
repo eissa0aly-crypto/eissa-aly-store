@@ -2,7 +2,14 @@ export type Locale = 'en' | 'ar';
 
 export type PaymentStatus = 'pending' | 'paid' | 'failed' | 'refunded' | 'manual_review';
 
-export type RoleName = 'owner' | 'manager' | 'catalog_staff' | 'order_staff' | 'support_staff';
+export type RoleName =
+  | 'owner'
+  | 'manager'
+  | 'catalog_staff'
+  | 'order_staff'
+  | 'inventory_staff'
+  | 'support_staff'
+  | 'accountant';
 
 export interface AdminUser {
   id: number;
@@ -11,6 +18,7 @@ export interface AdminUser {
   fullName: string;
   roles: RoleName[];
   permissions: string[];
+  mustRotatePassword?: boolean;
 }
 
 export interface SiteSettings {
@@ -86,26 +94,33 @@ export interface Category {
   description_en: string;
   image_url: string;
   display_order: number;
+  parent_id?: number | null;
+  is_active?: boolean;
   product_count?: number;
 }
 
 export interface ProductImage {
   id: number;
+  product_id?: number;
+  object_key?: string;
   url: string;
   alt_en: string;
   alt_ar: string;
   sort_order: number;
+  created_at?: string;
 }
 
 export interface Product {
   id: number;
   slug: string;
+  sku?: string;
   name_ar: string;
   name_en: string;
   description_ar: string;
   description_en: string;
   price_piastres: number;
   compare_at_piastres: number | null;
+  cost_piastres?: number | null;
   category_id: number;
   brand_id: number;
   image_url: string;
@@ -127,6 +142,10 @@ export interface Product {
   popularity: number;
   is_active: boolean;
   is_demo?: boolean;
+  seo_title_en?: string;
+  seo_title_ar?: string;
+  seo_description_en?: string;
+  seo_description_ar?: string;
   brand_name_en?: string;
   brand_name_ar?: string;
   brand_slug?: string;
@@ -147,6 +166,7 @@ export interface ProductVariant {
   lens_option?: string;
   price_piastres: number;
   stock: number;
+  is_active?: boolean;
   attributes?: Record<string, unknown>;
 }
 

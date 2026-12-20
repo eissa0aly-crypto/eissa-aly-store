@@ -20,6 +20,15 @@ function createTestEnv(overrides?: Partial<Env>) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec('PRAGMA foreign_keys = ON;');
   sqlite.exec(fs.readFileSync(path.resolve(process.cwd(), 'migrations', '0001_initial.sql'), 'utf-8'));
+  sqlite.exec(fs.readFileSync(path.resolve(process.cwd(), 'migrations', '0002_enterprise_upgrade.sql'), 'utf-8'));
+  const m0003 = fs.readFileSync(path.resolve(process.cwd(), 'migrations', '0003_additive_columns.sql'), 'utf-8');
+  for (const stmt of m0003.split(';').map((s) => s.trim()).filter(Boolean)) {
+    try {
+      sqlite.exec(stmt + ';');
+    } catch {
+      // Idempotent column/index skip
+    }
+  }
   sqlite.exec(fs.readFileSync(path.resolve(process.cwd(), 'seed.sql'), 'utf-8'));
 
   const norm = (vals: unknown[]): SQLInputValue[] =>

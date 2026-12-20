@@ -1,38 +1,30 @@
-# Testing Guide
+# Testing Guide — EISSA ALY
 
-## Automated Test Suite (Vitest)
+## Available Commands
 ```bash
-npm test
-```
-Tests run against the real `src/worker/index.ts` fetch handler with `migrations/0001_initial.sql`, `seed.sql`, an in-memory SQLite D1 adapter, in-memory KV, and in-memory R2.
-
-Covered scenarios:
-- **Exact EGP Piastre Math & i18n** (`tests/i18n-and-money.test.ts`): Whole/fractional formatting, drift-free string parsing, indicative secondary currency labeling, Arabic/English parity, and brand non-affiliation disclaimers.
-- **Worker API & Security** (`tests/worker.test.ts`):
-  - `EISSA ALY` locked first in brands and catalog regardless of sort
-  - SQL `LIKE` wildcard escaping, pagination cap (`<= 50`), EGP piastre price/type filtering
-  - Shipping zone validation (inactive country `GB` rejected with `400`)
-  - Paymob placeholder rejection (`400`)
-  - Server-side price/coupon computation ignoring tampered client totals & distinct `paymentStatus` vs `order.status`
-  - Phone-verified order tracking (`403` vs `200`)
-  - Concurrent oversell prevention (`Promise.all` → `[201, 409]`, stock `0`)
-  - Secret-protected bootstrap (`403` missing secret, `201` valid, `409` permanently locked afterward)
-  - `/api/v1/admin/me` (`401` unauthenticated, `200` authenticated), CSRF enforcement (`403`), RBAC (`catalog_staff` denied `staff:manage` & `audit:read`), and immediate logout session revocation
-  - R2 upload consent enforcement, magic-byte spoofing rejection (`400`), and private prescription auth (`403`)
-  - AI chat strictly KV-only (`503` on KV miss with **0 D1 reads**; graceful fallback without `GROQ_KEYS` with **0 D1 reads**)
-
-## Type Checking & Production Build
-```bash
-npm run lint
-npm run build
+npm run lint   # TypeScript typecheck (tsc --noEmit)
+npm test       # Vitest automated suite (unit + Worker API/security integration)
+npm run build  # Vite production bundle check
 ```
 
-## Local HTTP Smoke Checks (Preview Server on Port 3000)
-```bash
-curl -sf http://127.0.0.1:3000/api/v1/health
-curl -sf http://127.0.0.1:3000/api/v1/brands?marquee=1
-curl -sf http://127.0.0.1:3000/api/v1/products?limit=4
-curl -sf http://127.0.0.1:3000/api/v1/shipping/options
-curl -i  http://127.0.0.1:3000/api/v1/shipping/options?country=GB   # expect 400
-curl -i  http://127.0.0.1:3000/api/v1/admin/me                      # expect 401
-```
+## Test Suites
+- **`tests/worker.test.ts`**: Core storefront & Worker security tests:
+  - EISSA ALY locked #1 in brands and products.
+  - SQL `LIKE` wildcard escaping, pagination cap (`50`), EGP piastres filtering.
+  - Shipping zone validation, server-side total calculation, tamper resistance, payment status separation.
+  - Concurrent checkout oversell prevention.
+  - Secret-protected bootstrap, revocable sessions, CSRF, RBAC, R2 magic-byte validation, AI chat KV snapshot isolation.
+- **`tests/enterprise.test.ts`**: Enterprise upgrade verification:
+  - Username-only bootstrap & login (no email required), generic auth errors, `must_rotate_password`, and password rotation revoking prior sessions.
+  - 7-role RBAC (`inventory_staff` & `accountant`).
+  - AES-256-GCM encrypted API vault (no plaintext/ciphertext leak in GET or audit logs, reserved core secret blocking, delete/clear).
+  - Excel `.xlsx` & `.csv` Arabic UTF-8 round-trip, CSV formula-injection neutralization, duplicate SKU preview detection, batch import logging, orders export-only guard.
+  - R2 backup creation with SHA-256 checksum, exclusion of sensitive tables, `RESTORE` confirm phrase enforcement, automatic `pre_restore` safety backup, safe merge restore.
+  - Order idempotency key replay protection, invalid `variantId` (`400`), invalid coupon (`400`), invalid order status (`400`), and single-restock cancellation.
+
+## Manual Verification Before Production Release
+1. Run `npm run dev:wrangler` with local D1/KV/R2 simulations and verify migrations `0001`, `0002`, and `0003` apply cleanly.
+2. Perform real browser smoke testing in both **Arabic (RTL)** and **English (LTR)** for cart shipping, checkout payment toggles, admin login, Excel upload preview, and backup restore preview.
+3. Confirm real Cloudflare Worker secrets are set (`wrangler secret list`) before deploying.
+
+> **Honesty Note:** Passing `npm test` runs against an in-memory `node:sqlite` D1 shim and mocked R2/KV adapters. It verifies logic and SQL correctness, NOT live Cloudflare network latency, WAF rules, or real third-party APIs.

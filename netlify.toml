@@ -1,0 +1,28 @@
+# Netlify Free — Static/Read-Only Standby Frontend Configuration.
+# IMPORTANT: Netlify does NOT provide native Cloudflare D1, KV, or R2 bindings.
+# Without an external synchronized backend adapter, orders/inventory/login proxy to VITE_API_BASE_URL
+# (the primary Cloudflare Workers API) and cannot operate independently during a Workers API outage.
+
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "22"
+  VITE_PRIMARY_SITE_URL = "https://eissa-aly-store.eissa0aly.workers.dev"
+  VITE_API_BASE_URL = "https://eissa-aly-store.eissa0aly.workers.dev"
+
+# SPA fallback routing
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+# Baseline security headers
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "camera=(), microphone=(), geolocation=()"
+    Strict-Transport-Security = "max-age=31536000; includeSubDomains"

@@ -109,8 +109,37 @@ export const ALLOWED_ROLES = new Set([
   'manager',
   'catalog_staff',
   'order_staff',
+  'inventory_staff',
+  'support_staff',
+  'accountant',
+]);
+
+export const LEGACY_ROLES = new Set([
+  'owner',
+  'manager',
+  'catalog_staff',
+  'order_staff',
   'support_staff',
 ]);
+
+export function isValidUsername(username: string): boolean {
+  return /^[a-zA-Z0-9._-]{3,40}$/.test(username);
+}
+
+export function isUniqueConstraintError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /UNIQUE constraint failed|SQLITE_CONSTRAINT_UNIQUE/i.test(msg);
+}
+
+export function csvSafeCell(value: unknown): string {
+  const raw = value === null || value === undefined ? '' : String(value);
+  // Neutralize CSV formula injection (Excel / Sheets / LibreOffice)
+  const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  if (/[",\r\n]/.test(neutralized)) {
+    return `"${neutralized.replace(/"/g, '""')}"`;
+  }
+  return neutralized;
+}
 
 export interface DetectedFileType {
   mimeType: string;

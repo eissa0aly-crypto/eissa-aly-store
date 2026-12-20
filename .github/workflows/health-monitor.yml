@@ -1,0 +1,29 @@
+name: Health Monitor — Primary & Standby Endpoints
+
+# Lightweight non-destructive health check against the primary Workers API and optional standby URLs.
+# Manual trigger by default; enable `schedule:` only after reviewing and approving production URLs.
+
+on:
+  workflow_dispatch:
+  # schedule:
+  #   - cron: "*/15 * * * *"
+
+jobs:
+  check-health:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Probe Primary Cloudflare Workers Deep Health
+        env:
+          PRIMARY_URL: ${{ vars.VITE_PRIMARY_SITE_URL || 'https://eissa-aly-store.eissa0aly.workers.dev' }}
+        run: |
+          echo "Checking ${PRIMARY_URL}/api/v1/health/deep"
+          HTTP_CODE=$(curl -sS -o /tmp/health.json -w "%{http_code}" --max-time 10 "${PRIMARY_URL}/api/v1/health/deep" || echo "000")
+          echo "Primary HTTP status: ${HTTP_CODE}"
+          cat /tmp/health.json || true
+          echo ""
+          if [ "$HTTP_CODE" -ne 200 ]; then
+            echo "::warning::Primary Workers endpoint returned HTTP ${HTTP_CODE}"
+          fi

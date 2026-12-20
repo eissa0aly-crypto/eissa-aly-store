@@ -1,0 +1,48 @@
+name: Deploy Standby — Netlify Free
+
+# IMPORTANT: Manual trigger ONLY (`workflow_dispatch`) until reviewed and approved.
+# Static/Read-Only frontend standby — Netlify cannot mount Cloudflare D1/KV/R2 bindings natively.
+# Required repository secrets:
+#   - NETLIFY_AUTH_TOKEN
+#   - NETLIFY_SITE_ID
+
+on:
+  workflow_dispatch:
+
+jobs:
+  deploy-netlify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: TypeScript type check
+        run: npm run lint
+
+      - name: Build static SPA bundle (Netlify standby)
+        env:
+          VITE_PRIMARY_SITE_URL: ${{ vars.VITE_PRIMARY_SITE_URL || 'https://eissa-aly-store.eissa0aly.workers.dev' }}
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://eissa-aly-store.eissa0aly.workers.dev' }}
+        run: npm run build
+
+      - name: Deploy to Netlify Free
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+          NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
+        run: npx --yes netlify-cli@17 deploy --prod --dir=dist

@@ -63,6 +63,7 @@ export interface Env {
   GROQ_KEYS?: string;
   BOOTSTRAP_SECRET?: string;
   SESSION_JWT_SECRET?: string;
+  MASTER_ENCRYPTION_KEY?: string;
   ALLOWED_ORIGINS?: string;
   ENVIRONMENT?: string;
   APP_URL?: string;
@@ -70,7 +71,14 @@ export interface Env {
   PAYMOB_HMAC_SECRET?: string;
 }
 
-export type RoleName = 'owner' | 'manager' | 'catalog_staff' | 'order_staff' | 'support_staff';
+export type RoleName =
+  | 'owner'
+  | 'manager'
+  | 'catalog_staff'
+  | 'order_staff'
+  | 'inventory_staff'
+  | 'support_staff'
+  | 'accountant';
 
 export type PaymentStatus = 'pending' | 'paid' | 'failed' | 'refunded' | 'manual_review';
 
@@ -81,6 +89,7 @@ export interface AuthUser {
   email: string;
   username: string;
   fullName: string;
+  mustRotatePassword: boolean;
   roles: RoleName[];
   permissions: string[];
   sessionId: string;

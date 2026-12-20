@@ -122,7 +122,7 @@ export async function authenticateRequest(request: Request, env: Env): Promise<A
   const tokenHash = await sha256Hex(token);
   const sessionRow = await env.DB.prepare(
     `SELECT s.id, s.user_id, s.csrf_token, s.expires_at, s.revoked_at,
-            u.email, u.username, u.full_name, u.is_active
+            u.email, u.username, u.full_name, u.is_active, u.must_rotate_password
      FROM sessions s
      JOIN users u ON s.user_id = u.id
      WHERE s.id = ? AND s.token_hash = ?
@@ -139,41 +139,98 @@ export async function authenticateRequest(request: Request, env: Env): Promise<A
       username: string;
       full_name: string;
       is_active: number;
+      must_rotate_password: number;
     }>();
 
   if (!sessionRow || sessionRow.revoked_at || !sessionRow.is_active) return null;
   if (new Date(sessionRow.expires_at).getTime() <= Date.now()) return null;
 
-  const rolesRes = await env.DB.prepare(
-    `SELECT r.name
-     FROM user_roles ur
-     JOIN roles r ON ur.role_id = r.id
-     WHERE ur.user_id = ?`
-  )
-    .bind(sessionRow.user_id)
-    .all<{ name: RoleName }>();
-
-  const permsRes = await env.DB.prepare(
-    `SELECT DISTINCT p.code
-     FROM user_roles ur
-     JOIN role_permissions rp ON ur.role_id = rp.role_id
-     JOIN permissions p ON rp.permission_id = p.id
-     WHERE ur.user_id = ?`
-  )
-    .bind(sessionRow.user_id)
-    .all<{ code: string }>();
+  const { roles, permissions } = await loadUserRolesAndPermissions(env.DB, sessionRow.user_id);
 
   return {
     id: sessionRow.user_id,
     email: sessionRow.email,
     username: sessionRow.username,
     fullName: sessionRow.full_name,
-    roles: rolesRes.results.map((r) => r.name),
-    permissions: permsRes.results.map((p) => p.code),
+    mustRotatePassword: Boolean(sessionRow.must_rotate_password),
+    roles,
+    permissions,
     sessionId: sessionRow.id,
     csrfToken: sessionRow.csrf_token,
     authSource,
   };
+}
+
+export async function loadUserRolesAndPermissions(
+  db: D1Database,
+  userId: number
+): Promise<{ roles: RoleName[]; permissions: string[] }> {
+  const roleSet = new Set<RoleName>();
+  const permSet = new Set<string>();
+
+  const legacyRoles = await db
+    .prepare(
+      `SELECT r.name
+       FROM user_roles ur
+       JOIN roles r ON ur.role_id = r.id
+       WHERE ur.user_id = ?`
+    )
+    .bind(userId)
+    .all<{ name: RoleName }>();
+  for (const r of legacyRoles.results) roleSet.add(r.name);
+
+  try {
+    const extRoles = await db
+      .prepare(`SELECT role_name FROM user_extended_roles WHERE user_id = ?`)
+      .bind(userId)
+      .all<{ role_name: RoleName }>();
+    for (const r of extRoles.results) roleSet.add(r.role_name);
+  } catch {
+    // Extended tables may not exist before migration 0002
+  }
+
+  const legacyPerms = await db
+    .prepare(
+      `SELECT DISTINCT p.code
+       FROM user_roles ur
+       JOIN role_permissions rp ON ur.role_id = rp.role_id
+       JOIN permissions p ON rp.permission_id = p.id
+       WHERE ur.user_id = ?`
+    )
+    .bind(userId)
+    .all<{ code: string }>();
+  for (const p of legacyPerms.results) permSet.add(p.code);
+
+  try {
+    const extPerms = await db
+      .prepare(
+        `SELECT DISTINCT erp.permission_code AS code
+         FROM user_extended_roles uer
+         JOIN extended_role_permissions erp ON uer.role_name = erp.role_name
+         WHERE uer.user_id = ?`
+      )
+      .bind(userId)
+      .all<{ code: string }>();
+    for (const p of extPerms.results) permSet.add(p.code);
+  } catch {
+    // Extended tables may not exist before migration 0002
+  }
+
+  return { roles: Array.from(roleSet), permissions: Array.from(permSet) };
+}
+
+export async function assignUserRole(db: D1Database, userId: number, roleName: string): Promise<void> {
+  const stmts = [
+    db.prepare(`DELETE FROM user_roles WHERE user_id = ?`).bind(userId),
+    db.prepare(`DELETE FROM user_extended_roles WHERE user_id = ?`).bind(userId),
+    db.prepare(`INSERT OR IGNORE INTO user_extended_roles (user_id, role_name) VALUES (?, ?)`).bind(userId, roleName),
+  ];
+  if (['owner', 'manager', 'catalog_staff', 'order_staff', 'support_staff'].includes(roleName)) {
+    stmts.push(
+      db.prepare(`INSERT OR IGNORE INTO user_roles (user_id, role_id) SELECT ?, id FROM roles WHERE name = ?`).bind(userId, roleName)
+    );
+  }
+  await db.batch(stmts);
 }
 
 export function verifyCsrfProtection(request: Request, user: AuthUser): boolean {

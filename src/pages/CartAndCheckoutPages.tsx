@@ -30,6 +30,22 @@ export function CartPage() {
   const { locale, t, cart, cartSubtotalPiastres, updateCartQty, removeFromCart, navigate, toast } = useStore();
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState<{ code: string; discountPiastres: number } | null>(null);
+  const [egShipping, setEgShipping] = useState<ShippingOption | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getShippingOptions('EG')
+      .then((res) => {
+        if (!cancelled) setEgShipping(res.option || res.options?.[0] || null);
+      })
+      .catch(() => {
+        if (!cancelled) setEgShipping(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const applyCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -48,7 +64,14 @@ export function CartPage() {
 
   const discountPiastres = appliedCoupon ? appliedCoupon.discountPiastres : 0;
   const afterDiscount = Math.max(0, cartSubtotalPiastres - discountPiastres);
-  const estimatedShipping = cartSubtotalPiastres === 0 || afterDiscount >= 350000 ? 0 : 9000;
+  const estimatedShipping =
+    cartSubtotalPiastres === 0
+      ? 0
+      : egShipping
+        ? egShipping.freeThresholdPiastres !== null && afterDiscount >= egShipping.freeThresholdPiastres
+          ? 0
+          : egShipping.feePiastres
+        : 0;
   const totalPiastres = afterDiscount + estimatedShipping;
 
   if (cart.length === 0) {
@@ -185,8 +208,11 @@ export function CartPage() {
 }
 
 export function CheckoutPage() {
-  const { locale, t, cart, cartSubtotalPiastres, clearCart, navigate, setLastOrder, toast, search } = useStore();
+  const { locale, t, cart, cartSubtotalPiastres, clearCart, navigate, setLastOrder, toast, search, settings } = useStore();
   const initialCoupon = new URLSearchParams(search).get('coupon') || '';
+
+  const codEnabled = settings.payment_config?.codEnabled !== false;
+  const bankEnabled = settings.payment_config?.bankTransferEnabled !== false;
 
   const [shippingOptions, setShippingOptions] = useState<ShippingOption[]>([]);
   const [countryCode, setCountryCode] = useState('EG');
@@ -197,12 +223,27 @@ export function CheckoutPage() {
   const [address, setAddress] = useState('');
   const [postalCode, setPostalCode] = useState('');
   const [notes, setNotes] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<'cod' | 'bank_transfer'>('cod');
+  const [paymentMethod, setPaymentMethod] = useState<'cod' | 'bank_transfer'>(
+    codEnabled ? 'cod' : 'bank_transfer'
+  );
   const [rxConsent, setRxConsent] = useState(false);
   const [couponCode, setCouponCode] = useState(initialCoupon);
   const [couponDiscountPiastres, setCouponDiscountPiastres] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [idempotencyKey, setIdempotencyKey] = useState(() =>
+    typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `ord-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  );
+
+  useEffect(() => {
+    if (!codEnabled && bankEnabled && paymentMethod === 'cod') {
+      setPaymentMethod('bank_transfer');
+    } else if (!bankEnabled && codEnabled && paymentMethod === 'bank_transfer') {
+      setPaymentMethod('cod');
+    }
+  }, [codEnabled, bankEnabled, paymentMethod]);
 
   const hasPrescription = useMemo(
     () => cart.some((i) => Boolean(i.prescription) || i.productType === 'prescription_lens'),
@@ -289,30 +330,43 @@ export function CheckoutPage() {
       setError(t.checkout.rxConsentError);
       return;
     }
+    if (!codEnabled && !bankEnabled) {
+      setError(locale === 'ar' ? 'لا توجد طريقة دفع مفعّلة حالياً.' : 'No payment method is currently enabled.');
+      return;
+    }
     setSubmitting(true);
     try {
-      const res = await api.createOrder({
-        customerName: customerName.trim(),
-        phone: phone.trim(),
-        email: email.trim(),
-        countryCode: countryCode.toUpperCase(),
-        city: city.trim(),
-        address: address.trim(),
-        postalCode: postalCode.trim(),
-        notes: notes.trim(),
-        paymentMethod,
-        couponCode: couponCode.trim(),
-        prescriptionConsent: hasPrescription ? rxConsent : false,
-        items: cart.map((i) => ({
-          productId: i.productId,
-          variantId: i.variantId,
-          quantity: i.quantity,
-          variantLabel: i.variantLabel,
-          prescription: i.prescription || null,
-        })),
-      });
+      const res = await api.createOrder(
+        {
+          customerName: customerName.trim(),
+          phone: phone.trim(),
+          email: email.trim(),
+          countryCode: countryCode.toUpperCase(),
+          city: city.trim(),
+          address: address.trim(),
+          postalCode: postalCode.trim(),
+          notes: notes.trim(),
+          paymentMethod,
+          couponCode: couponCode.trim(),
+          prescriptionConsent: hasPrescription ? rxConsent : false,
+          idempotencyKey,
+          items: cart.map((i) => ({
+            productId: i.productId,
+            variantId: i.variantId,
+            quantity: i.quantity,
+            variantLabel: i.variantLabel,
+            prescription: i.prescription || null,
+          })),
+        },
+        idempotencyKey
+      );
       setLastOrder(res.order);
       clearCart();
+      setIdempotencyKey(
+        typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `ord-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+      );
       navigate(`/order/${res.order.orderNumber}`, true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Order submission failed.');
@@ -448,40 +502,80 @@ export function CheckoutPage() {
 
           <div className="space-y-3 rounded-xl border border-[#E2DDD5] bg-[#FFFFFF] p-6">
             <h2 className="font-display text-2xl font-medium">{t.checkout.paymentMethod}</h2>
-            <label
-              className={`flex cursor-pointer items-start gap-3 rounded-lg border p-4 ${
-                paymentMethod === 'cod' ? 'border-[#141412] bg-[#F7F5F2]' : 'border-[#E2DDD5]'
-              }`}
-            >
-              <input
-                type="radio"
-                name="pay"
-                checked={paymentMethod === 'cod'}
-                onChange={() => setPaymentMethod('cod')}
-                className="mt-1 accent-[#141412]"
-              />
-              <div>
-                <p className="text-sm font-medium">{t.checkout.cod}</p>
-                <p className="text-xs text-[#5E5952]">{t.checkout.codDesc}</p>
-              </div>
-            </label>
-            <label
-              className={`flex cursor-pointer items-start gap-3 rounded-lg border p-4 ${
-                paymentMethod === 'bank_transfer' ? 'border-[#141412] bg-[#F7F5F2]' : 'border-[#E2DDD5]'
-              }`}
-            >
-              <input
-                type="radio"
-                name="pay"
-                checked={paymentMethod === 'bank_transfer'}
-                onChange={() => setPaymentMethod('bank_transfer')}
-                className="mt-1 accent-[#141412]"
-              />
-              <div>
-                <p className="text-sm font-medium">{t.checkout.bankTransfer}</p>
-                <p className="text-xs text-[#5E5952]">{t.checkout.bankDesc}</p>
-              </div>
-            </label>
+            {!codEnabled && !bankEnabled && (
+              <p className="rounded-md bg-[#FBF1EF] p-3 text-xs text-[#8B3A2E]">
+                {locale === 'ar'
+                  ? 'طرق الدفع غير مفعّلة حالياً من إعدادات المتجر.'
+                  : 'No payment methods are currently enabled in store settings.'}
+              </p>
+            )}
+            {codEnabled && (
+              <label
+                className={`flex cursor-pointer items-start gap-3 rounded-lg border p-4 ${
+                  paymentMethod === 'cod' ? 'border-[#141412] bg-[#F7F5F2]' : 'border-[#E2DDD5]'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="pay"
+                  checked={paymentMethod === 'cod'}
+                  onChange={() => setPaymentMethod('cod')}
+                  className="mt-1 accent-[#141412]"
+                />
+                <div>
+                  <p className="text-sm font-medium">{t.checkout.cod}</p>
+                  <p className="text-xs text-[#5E5952]">{t.checkout.codDesc}</p>
+                </div>
+              </label>
+            )}
+            {bankEnabled && (
+              <label
+                className={`flex cursor-pointer items-start gap-3 rounded-lg border p-4 ${
+                  paymentMethod === 'bank_transfer' ? 'border-[#141412] bg-[#F7F5F2]' : 'border-[#E2DDD5]'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="pay"
+                  checked={paymentMethod === 'bank_transfer'}
+                  onChange={() => setPaymentMethod('bank_transfer')}
+                  className="mt-1 accent-[#141412]"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium">{t.checkout.bankTransfer}</p>
+                  <p className="text-xs text-[#5E5952]">{t.checkout.bankDesc}</p>
+                  {paymentMethod === 'bank_transfer' && (
+                    <div className="mt-3 space-y-1 rounded-md border border-[#E2DDD5] bg-[#FFFFFF] p-3 text-xs text-[#4A4640]">
+                      {settings.payment_config?.bankName && (
+                        <p>
+                          <strong>{locale === 'ar' ? 'البنك:' : 'Bank:'}</strong> {settings.payment_config.bankName}
+                        </p>
+                      )}
+                      {settings.payment_config?.accountName && (
+                        <p>
+                          <strong>{locale === 'ar' ? 'اسم الحساب:' : 'Account Name:'}</strong>{' '}
+                          {settings.payment_config.accountName}
+                        </p>
+                      )}
+                      {settings.payment_config?.iban && (
+                        <p className="font-mono text-[11px] break-all">
+                          <strong>IBAN:</strong> {settings.payment_config.iban}
+                        </p>
+                      )}
+                      {(locale === 'ar'
+                        ? settings.payment_config?.instructionsAr
+                        : settings.payment_config?.instructionsEn) && (
+                        <p className="pt-1 text-[#5E5952]">
+                          {locale === 'ar'
+                            ? settings.payment_config?.instructionsAr
+                            : settings.payment_config?.instructionsEn}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </label>
+            )}
             <p className="text-[11px] text-[#7D766D]">{t.checkout.onlineNote}</p>
           </div>
         </div>
