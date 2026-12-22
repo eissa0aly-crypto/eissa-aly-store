@@ -83,16 +83,30 @@ function selectCompactCatalogLines(snapshot: CatalogSnapshot, query: string) {
   });
 
   scored.sort((a, b) => b.score - a.score);
-  const top = scored.slice(0, 18).map((s) => s.product);
+  const topByScore = scored.slice(0, 18).map((s) => s.product);
 
-  const promptCatalog = top
+  // خد أرخص 6 منتجات متاحة عشان أسئلة "أرخص نظارة" و"نظارة 50 جنيه"
+  const cheapest = [...snapshot.products]
+    .filter((p) => p.stock > 0)
+    .sort((a, b) => a.price_piastres - b.price_piastres)
+    .slice(0, 6);
+
+  // دمج + إزالة التكرار
+  const seen = new Set<number>();
+  const combined = [...topByScore, ...cheapest].filter((p) => {
+    if (seen.has(p.id)) return false;
+    seen.add(p.id);
+    return true;
+  });
+
+  const promptCatalog = combined
     .map(
       (p) =>
         `#${p.id} | ${p.name_en} / ${p.name_ar} | Brand:${p.brand_en}${p.brand_type === 'private_label' ? ' (House)' : ''} | Type:${p.type} | ${formatEgpSimple(p.price_piastres)} | Stock:${p.stock} | ${p.shape || '-'} ${p.material || '-'} ${p.polarized ? 'Polarized' : ''}`
     )
     .join('\n');
 
-  return { promptCatalog, candidateProducts: top };
+  return { promptCatalog, candidateProducts: combined };
 }
 
 function buildSystemPrompt(lang: 'ar' | 'en', promptCatalog: string): string {
@@ -111,6 +125,9 @@ function buildSystemPrompt(lang: 'ar' | 'en', promptCatalog: string): string {
     '4. NEVER diagnose medical conditions, prescribe lenses, or recommend corrective powers. Direct medical/Rx questions to a qualified optician.',
     '5. Store facts: Cash on Delivery & Manual Bank Transfer only (no online card gateway active yet). Shipping fees and supported countries are configured dynamically at checkout. Unused non-Rx items can be returned within 14 days.',
     '6. If requested info is unavailable in the catalog snapshot, clearly state so and direct the customer to human support.',
+    '7. If the customer asks for "cheapest", "lowest price", "أرخص", or similar, compare ALL prices in the catalog below and return the lowest one.',
+    '8. If the customer mentions "reading" / "قراءة", prioritize products whose name contains "قراءة" or "reading".',
+    '9. If the customer asks about a specific price like "50", check the catalog for any product at or near that price and report it.',
     '',
     'CATALOG (Snapshot v2, EGP):',
     promptCatalog,
