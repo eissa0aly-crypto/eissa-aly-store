@@ -1,13 +1,10 @@
 name: Deploy Eissa Aly Optical Store
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
-# Use GitHub Actions only for deployments.
-# Do not enable Cloudflare Workers Git integration on the same repo.
+# Cloudflare Workers Builds (git integration) auto-deploys on push to main.
+# This workflow is manual-only to prevent duplicate deployments.
 
 jobs:
   verify-and-deploy:
