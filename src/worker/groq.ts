@@ -2,7 +2,15 @@ import type { CatalogSnapshot, CatalogSnapshotItem, KVNamespace } from './types'
 
 // Groq API — server-side ONLY. Daily limits are configurable safeguards, not guarantees of unlimited free usage.
 const GROQ_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
-const GROQ_MODEL = 'llama-3.1-8b-instant';
+
+// قائمة النماذج (مرتبة حسب الأولوية) — هيتم تجربة كل نموذج بالترتيب
+const GROQ_MODELS = [
+  'openai/gpt-oss-120b',       // البديل الرسمي لـ 70B
+  'openai/gpt-oss-20b',        // البديل الرسمي لـ 8B
+  'qwen/qwen3.6-27b',          // نموذج متعدد الوسائط (معاينة)
+  'llama-3.1-8b-instant',      // احتياطي (لو موجود)
+];
+
 const MAX_DAILY_REQUESTS = 900;
 const KEY_COOLDOWN_MS = 60_000;
 const PROVIDER_TIMEOUT_MS = 12_000;
@@ -187,7 +195,10 @@ export async function runGroqShoppingAssistant(params: {
   ];
 
   let lastStatus = 0;
-  for (let attempt = 0; attempt < Math.min(keys.length, 3); attempt++) {
+  let lastErrorCode = 'GROQ_UNKNOWN_ERROR';
+
+  // حلقة محاولات المفاتيح
+  for (let keyAttempt = 0; keyAttempt < Math.min(keys.length, 3); keyAttempt++) {
     const apiKey = pickAvailableKey(keys);
     if (!apiKey) {
       return {
@@ -202,58 +213,90 @@ export async function runGroqShoppingAssistant(params: {
       };
     }
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), PROVIDER_TIMEOUT_MS);
-    try {
-      const res = await fetch(GROQ_ENDPOINT, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
-        signal: controller.signal,
-        body: JSON.stringify({
-          model: GROQ_MODEL,
-          messages,
-          temperature: 0.3,
-          max_tokens: 380,
-        }),
-      });
-      lastStatus = res.status;
-      if (res.status === 429) {
-        keyCooldowns.set(apiKey, Date.now() + KEY_COOLDOWN_MS);
-        continue;
-      }
-      if (res.status === 401 || res.status === 403) {
-        keyCooldowns.set(apiKey, Date.now() + KEY_COOLDOWN_MS * 15);
-        continue;
-      }
-      if (!res.ok) continue;
+    // حلقة محاولات النماذج (بالترتيب)
+    for (const model of GROQ_MODELS) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), PROVIDER_TIMEOUT_MS);
 
-      const data = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-      };
-      const rawReply = data.choices?.[0]?.message?.content?.trim() || '';
-      if (!rawReply) continue;
+      try {
+        const res = await fetch(GROQ_ENDPOINT, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          signal: controller.signal,
+          body: JSON.stringify({
+            model,
+            messages,
+            temperature: 0.3,
+            max_tokens: 380,
+          }),
+        });
 
-      await params.kv.put(dayKey, String(currentCount + 1), { expirationTtl: 60 * 60 * 36 });
-      return {
-        configured: true,
-        language: lang,
-        reply: rawReply,
-        recommendedProducts: extractReferencedProducts(rawReply, candidateProducts),
-      };
-    } catch {
-      keyCooldowns.set(apiKey, Date.now() + 15_000);
-    } finally {
-      clearTimeout(timeoutId);
+        lastStatus = res.status;
+
+        // 429 = rate limit → cool down المفتاح، اخرج من حلقة النماذج
+        if (res.status === 429) {
+          keyCooldowns.set(apiKey, Date.now() + KEY_COOLDOWN_MS);
+          lastErrorCode = 'GROQ_RATE_LIMIT';
+          break;
+        }
+
+        // 401/403 = مفتاح غلط → cool down طويل
+        if (res.status === 401 || res.status === 403) {
+          keyCooldowns.set(apiKey, Date.now() + KEY_COOLDOWN_MS * 15);
+          lastErrorCode = 'GROQ_AUTH_ERROR';
+          break;
+        }
+
+        // 404/400 = نموذج مش موجود → جرّب النموذج التالي
+        if (res.status === 404 || res.status === 400) {
+          lastErrorCode = `GROQ_MODEL_${model}_NOT_AVAILABLE`;
+          continue;
+        }
+
+        // أي خطأ تاني → جرّب النموذج التالي
+        if (!res.ok) {
+          lastErrorCode = `GROQ_HTTP_${res.status}`;
+          continue;
+        }
+
+        const data = (await res.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+        };
+        const rawReply = data.choices?.[0]?.message?.content?.trim() || '';
+        if (!rawReply) {
+          lastErrorCode = 'GROQ_EMPTY_REPLY';
+          continue;
+        }
+
+        await params.kv.put(dayKey, String(currentCount + 1), { expirationTtl: 60 * 60 * 36 });
+        return {
+          configured: true,
+          language: lang,
+          reply: rawReply,
+          recommendedProducts: extractReferencedProducts(rawReply, candidateProducts),
+        };
+      } catch (e) {
+        // timeout أو network error → جرّب النموذج التالي
+        lastErrorCode = e instanceof Error && e.name === 'AbortError'
+          ? 'GROQ_TIMEOUT'
+          : 'GROQ_NETWORK_ERROR';
+        continue;
+      } finally {
+        clearTimeout(timeoutId);
+      }
     }
+
+    // لو كل النماذج فشلت مع المفتاح ده، cool down المفتاح وجرّب المفتاح التالي
+    keyCooldowns.set(apiKey, Date.now() + 15_000);
   }
 
   return {
     configured: true,
     language: lang,
-    errorCode: `GROQ_HTTP_${lastStatus || 'TIMEOUT'}`,
+    errorCode: lastErrorCode,
     recommendedProducts: [],
     reply:
       lang === 'ar'
