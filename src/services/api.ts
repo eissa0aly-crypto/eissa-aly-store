@@ -11,6 +11,9 @@ import type {
   SiteSettings,
 } from '../types/store';
 import { resolveApiUrl } from '../config/runtime';
+import type { ThemeApiResponse, ThemeConfig } from '../theme/ThemeConfig';
+import type { FontApiResponse, FontConfig } from '../theme/fontEngine';
+import type { DynamicPageRecord, DynamicPageSummary, MediaFileItem, PageBlock } from '../types/cms';
 
 export interface ProductQueryParams {
   q?: string;
@@ -312,15 +315,20 @@ export const api = {
       csrfToken
     ),
 
-  adminUploadMedia: (file: File, csrfToken: string | null, productId?: number) => {
+  adminUploadMedia: (file: File, csrfToken: string | null, productId?: number, folder?: string) => {
     const fd = new FormData();
     fd.append('file', file);
     if (productId) fd.append('productId', String(productId));
-    return apiFetch<{ ok: boolean; objectKey: string; publicUrl?: string; mimeType: string; sizeBytes: number }>(
-      '/api/v1/admin/media/upload',
-      { method: 'POST', body: fd },
-      csrfToken
-    );
+    if (folder && folder.trim()) fd.append('folder', folder.trim());
+    return apiFetch<
+      MediaFileItem & {
+        ok?: boolean;
+        objectKey?: string;
+        publicUrl?: string;
+        mimeType?: string;
+        sizeBytes?: number;
+      }
+    >('/api/v1/admin/media/upload', { method: 'POST', body: fd }, csrfToken);
   },
 
   adminGetBrands: () => apiFetch<{ brands: Brand[] }>('/api/v1/admin/brands'),
@@ -1024,4 +1032,97 @@ export const api = {
       message: string;
       sampleProduct?: { id: number; slug: string; name_en: string; price_piastres: number; stock: number };
     }>('/api/v1/admin/hosting/test-order-dryrun', { method: 'POST' }, csrfToken),
+
+  // Storefront Theme (public GET, admin GET/PUT protected by settings:write)
+  getTheme: () => apiFetch<ThemeApiResponse>('/api/v1/theme', { cache: 'no-store' }),
+  adminGetTheme: () => apiFetch<ThemeApiResponse>('/api/v1/admin/theme', { cache: 'no-store' }),
+  adminUpdateTheme: (config: ThemeConfig, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean } & ThemeApiResponse>(
+      '/api/v1/admin/theme',
+      { method: 'PUT', body: JSON.stringify(config) },
+      csrfToken
+    ),
+
+  // Font Manager (public GET, admin GET/PUT protected by settings:write)
+  getFonts: () => apiFetch<FontApiResponse>('/api/v1/fonts', { cache: 'no-store' }),
+  adminGetFonts: () => apiFetch<FontApiResponse>('/api/v1/admin/fonts', { cache: 'no-store' }),
+  adminUpdateFonts: (config: FontConfig, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean } & FontApiResponse>(
+      '/api/v1/admin/fonts',
+      { method: 'PUT', body: JSON.stringify(config) },
+      csrfToken
+    ),
+
+  // R2 Media Manager (protected by media:write)
+  adminListMedia: (params?: { folder?: string; q?: string; cursor?: string | null; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.folder) qs.set('folder', params.folder);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.cursor) qs.set('cursor', params.cursor);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const qStr = qs.toString();
+    return apiFetch<{ items: MediaFileItem[]; nextCursor: string | null; folders: string[] }>(
+      `/api/v1/admin/media${qStr ? `?${qStr}` : ''}`
+    );
+  },
+  adminDeleteMedia: (id: string, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean; id: string }>(
+      `/api/v1/admin/media/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+      csrfToken
+    ),
+
+  // Dynamic Pages Manager (public GET, admin CRUD protected by settings:write)
+  getPages: () => apiFetch<{ pages: DynamicPageSummary[] }>('/api/v1/pages'),
+  getPageBySlug: (slug: string) =>
+    apiFetch<{ page: DynamicPageRecord }>(`/api/v1/pages/${encodeURIComponent(slug)}`),
+  adminGetPages: () => apiFetch<{ pages: DynamicPageRecord[] }>('/api/v1/admin/pages'),
+  adminGetPage: (id: number) => apiFetch<{ page: DynamicPageRecord }>(`/api/v1/admin/pages/${id}`),
+  adminCreatePage: (
+    payload: {
+      slug: string;
+      title_ar: string;
+      title_en: string;
+      content_json: PageBlock[];
+      seo_title_ar?: string;
+      seo_title_en?: string;
+      seo_description_ar?: string;
+      seo_description_en?: string;
+      is_published?: boolean;
+      show_in_header?: boolean;
+      show_in_footer?: boolean;
+      display_order?: number;
+    },
+    csrfToken: string | null
+  ) =>
+    apiFetch<{ ok: boolean; id: number; slug: string }>(
+      '/api/v1/admin/pages',
+      { method: 'POST', body: JSON.stringify(payload) },
+      csrfToken
+    ),
+  adminUpdatePage: (
+    id: number,
+    payload: Partial<{
+      slug: string;
+      title_ar: string;
+      title_en: string;
+      content_json: PageBlock[];
+      seo_title_ar: string;
+      seo_title_en: string;
+      seo_description_ar: string;
+      seo_description_en: string;
+      is_published: boolean;
+      show_in_header: boolean;
+      show_in_footer: boolean;
+      display_order: number;
+    }>,
+    csrfToken: string | null
+  ) =>
+    apiFetch<{ ok: boolean; id: number; slug: string }>(
+      `/api/v1/admin/pages/${id}`,
+      { method: 'PUT', body: JSON.stringify(payload) },
+      csrfToken
+    ),
+  adminDeletePage: (id: number, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean; id: number }>(`/api/v1/admin/pages/${id}`, { method: 'DELETE' }, csrfToken),
 };

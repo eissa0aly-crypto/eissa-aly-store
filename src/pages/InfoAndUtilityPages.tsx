@@ -10,14 +10,14 @@ export function WishlistPage() {
   const { wishlist, t, navigate } = useStore();
   return (
     <div className="mx-auto max-w-[1380px] px-4 py-12 sm:px-6 lg:px-8">
-      <h1 className="font-display text-4xl font-medium text-[#141412]">{t.pages.wishlistTitle}</h1>
+      <h1 className="font-display text-4xl font-medium text-[var(--color-text)]">{t.pages.wishlistTitle}</h1>
       {wishlist.length === 0 ? (
-        <div className="mt-12 rounded-xl border border-[#E2DDD5] bg-[#FFFFFF] py-20 text-center">
-          <p className="font-display text-2xl text-[#141412]">{t.catalog.noResults}</p>
+        <div className="mt-12 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] py-20 text-center">
+          <p className="font-display text-2xl text-[var(--color-text)]">{t.catalog.noResults}</p>
           <button
             type="button"
             onClick={() => navigate('/sunglasses')}
-            className="mt-6 rounded-md bg-[#141412] px-6 py-3 text-sm font-medium text-[#FFFFFF]"
+            className="mt-6 rounded-md bg-[var(--color-primary)] px-6 py-3 text-sm font-medium text-[var(--color-on-primary)]"
           >
             {t.cart.exploreBtn}
           </button>
@@ -175,82 +175,82 @@ export function StaticPolicyPage({
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-14 sm:px-6">
-      <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#8D7242]">
+      <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[var(--color-primary)]">
         {t.brand.name}
       </p>
-      <h1 className="font-display mt-2 text-4xl font-medium text-[#141412] sm:text-5xl">
+      <h1 className="font-display mt-2 text-4xl font-medium text-[var(--color-text)] sm:text-5xl">
         {content.title}
       </h1>
       {content.image && (
-        <div className="mt-8 overflow-hidden rounded-xl bg-[#EFECE6]">
+        <div className="mt-8 overflow-hidden rounded-xl bg-[var(--color-surface-soft)]">
           <SafeImage src={content.image} alt={content.title} className="aspect-[16/9] w-full object-cover" />
         </div>
       )}
-      <div className="mt-8 space-y-5 text-[15px] leading-relaxed text-[#4A4640]">
+      <div className="mt-8 space-y-5 text-[15px] leading-relaxed text-[var(--color-text-muted)]">
         {content.paragraphs.map((p, idx) => (
           <p key={idx}>{p}</p>
         ))}
       </div>
 
       {kind === 'contact' && (
-        <div className="mt-10 rounded-xl border border-[#E2DDD5] bg-[#FFFFFF] p-6 sm:p-8">
+        <div className="mt-10 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-6 sm:p-8">
           {sent ? (
             <div className="flex flex-col items-center py-8 text-center">
-              <CheckCircle2 className="h-9 w-9 text-[#4F5642]" />
-              <p className="mt-3 text-sm font-medium text-[#141412]">{t.contact.success}</p>
+              <CheckCircle2 className="h-9 w-9 text-[var(--color-accent)]" />
+              <p className="mt-3 text-sm font-medium text-[var(--color-text)]">{t.contact.success}</p>
             </div>
           ) : (
             <form onSubmit={handleContactSubmit} className="space-y-4">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-[#5E5952]">{t.contact.name} *</label>
+                  <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">{t.contact.name} *</label>
                   <input
                     required
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm focus:border-[#8D7242] focus:outline-none"
+                    className="w-full rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2.5 text-sm focus:border-[var(--color-primary)] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-[#5E5952]">{t.contact.phone}</label>
+                  <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">{t.contact.phone}</label>
                   <input
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
-                    className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm focus:border-[#8D7242] focus:outline-none"
+                    className="w-full rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2.5 text-sm focus:border-[var(--color-primary)] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-[#5E5952]">{t.contact.email}</label>
+                  <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">{t.contact.email}</label>
                   <input
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm focus:border-[#8D7242] focus:outline-none"
+                    className="w-full rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2.5 text-sm focus:border-[var(--color-primary)] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-[#5E5952]">{t.contact.subject}</label>
+                  <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">{t.contact.subject}</label>
                   <input
                     value={subject}
                     onChange={(e) => setSubject(e.target.value)}
-                    className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm focus:border-[#8D7242] focus:outline-none"
+                    className="w-full rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2.5 text-sm focus:border-[var(--color-primary)] focus:outline-none"
                   />
                 </div>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-[#5E5952]">{t.contact.message} *</label>
+                <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">{t.contact.message} *</label>
                 <textarea
                   required
                   rows={4}
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
-                  className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm focus:border-[#8D7242] focus:outline-none"
+                  className="w-full rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2.5 text-sm focus:border-[var(--color-primary)] focus:outline-none"
                 />
               </div>
               <button
                 type="submit"
                 disabled={sending}
-                className="rounded-md bg-[#141412] px-7 py-3 text-sm font-medium text-[#FFFFFF] hover:bg-[#2A2925] disabled:opacity-50"
+                className="rounded-md bg-[var(--color-primary)] px-7 py-3 text-sm font-medium text-[var(--color-on-primary)] hover:opacity-90 disabled:opacity-50"
               >
                 {sending ? t.contact.sending : t.contact.send}
               </button>
@@ -266,13 +266,13 @@ export function NotFoundPage() {
   const { t, navigate } = useStore();
   return (
     <div className="mx-auto max-w-xl px-4 py-28 text-center">
-      <p className="text-xs font-semibold tracking-[0.22em] text-[#8D7242]">404</p>
-      <h1 className="font-display mt-2 text-4xl font-medium text-[#141412]">{t.pages.notFoundTitle}</h1>
-      <p className="mt-3 text-sm text-[#5E5952]">{t.pages.notFoundDesc}</p>
+      <p className="text-xs font-semibold tracking-[0.22em] text-[var(--color-primary)]">404</p>
+      <h1 className="font-display mt-2 text-4xl font-medium text-[var(--color-text)]">{t.pages.notFoundTitle}</h1>
+      <p className="mt-3 text-sm text-[var(--color-text-muted)]">{t.pages.notFoundDesc}</p>
       <button
         type="button"
         onClick={() => navigate('/')}
-        className="mt-8 rounded-md bg-[#141412] px-7 py-3 text-sm font-medium text-[#FFFFFF]"
+        className="mt-8 rounded-md bg-[var(--color-primary)] px-7 py-3 text-sm font-medium text-[var(--color-on-primary)]"
       >
         {t.pages.backHome}
       </button>

@@ -6,8 +6,10 @@ import {
   DatabaseBackup,
   Download,
   FileSpreadsheet,
+  FileText,
   FolderTree,
   History,
+  Image as ImageIcon,
   KeyRound,
   Layers,
   LayoutDashboard,
@@ -15,6 +17,7 @@ import {
   LogOut,
   Mail,
   Package,
+  Palette,
   Percent,
   Plus,
   Printer,
@@ -26,6 +29,7 @@ import {
   Tag,
   Trash2,
   Truck,
+  Type,
   Upload,
   UserCircle2,
   Users,
@@ -39,6 +43,11 @@ import { AdminHostingPanel } from '../components/admin/AdminHostingPanel';
 import { AdminIntegrationsPanel } from '../components/admin/AdminIntegrationsPanel';
 import { AdminPromotionsPanel } from '../components/admin/AdminPromotionsPanel';
 import { AdminVariantsModal } from '../components/admin/AdminVariantsModal';
+import { ThemeSettings } from '../admin/pages/ThemeSettings';
+import { FontSettings } from '../admin/pages/FontSettings';
+import { MediaManager } from '../admin/pages/MediaManager';
+import { PagesManager } from '../admin/pages/PagesManager';
+import { MediaPickerModal } from '../components/MediaPickerModal';
 import { useStore } from '../context/StoreContext';
 import { api, type ApiError } from '../services/api';
 import type { Brand, Category, OrderSummary, Product, RoleName, SiteSettings } from '../types/store';
@@ -56,6 +65,10 @@ type AdminTab =
   | 'shipping'
   | 'messages'
   | 'settings'
+  | 'theme'
+  | 'fonts'
+  | 'media'
+  | 'pages'
   | 'integrations'
   | 'excel'
   | 'backups'
@@ -86,7 +99,10 @@ export function AdminPage() {
     hasPermission,
     refreshCatalogMeta,
     refreshSettings,
+    refreshNavPages,
     toast,
+    path,
+    navigate,
   } = useStore();
   const isAr = locale === 'ar';
   const panelToast = useCallback(
@@ -123,7 +139,23 @@ export function AdminPage() {
   const [secBusy, setSecBusy] = useState(false);
 
   // Dashboard state
-  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+  const [activeTab, setActiveTab] = useState<AdminTab>(() => {
+    if (typeof window === 'undefined') return 'overview';
+    const clean = window.location.pathname.replace(/\/+$/, '');
+    if (clean === '/admin/theme') return 'theme';
+    if (clean === '/admin/fonts') return 'fonts';
+    if (clean === '/admin/media') return 'media';
+    if (clean === '/admin/pages' || clean.startsWith('/admin/pages/')) return 'pages';
+    return 'overview';
+  });
+  const [pagesEditTarget, setPagesEditTarget] = useState<number | 'new' | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const clean = window.location.pathname.replace(/\/+$/, '');
+    if (clean === '/admin/pages/new') return 'new';
+    const m = clean.match(/^\/admin\/pages\/(\d+)$/);
+    return m ? Number(m[1]) : null;
+  });
+  const [productMediaPickerOpen, setProductMediaPickerOpen] = useState(false);
   const [stats, setStats] = useState({
     totalOrders: 0,
     totalRevenuePiastres: 0,
@@ -356,6 +388,10 @@ export function AdminPage() {
       { tab: 'messages', perm: 'messages:read' },
       { tab: 'shipping', perm: 'shipping:write' },
       { tab: 'settings', perm: 'settings:write' },
+      { tab: 'theme', perm: 'settings:write' },
+      { tab: 'fonts', perm: 'settings:write' },
+      { tab: 'media', perm: 'media:write' },
+      { tab: 'pages', perm: 'settings:write' },
       { tab: 'integrations', perm: 'integrations:manage' },
       { tab: 'excel', perm: 'excel:export' },
       { tab: 'backups', perm: 'backup:manage' },
@@ -375,6 +411,25 @@ export function AdminPage() {
   useEffect(() => {
     if (adminUser) loadTabData(activeTab);
   }, [adminUser, activeTab, loadTabData]);
+
+  useEffect(() => {
+    const clean = path.replace(/\/+$/, '');
+    if (clean === '/admin/theme' && activeTab !== 'theme') {
+      setActiveTab('theme');
+    } else if (clean === '/admin/fonts' && activeTab !== 'fonts') {
+      setActiveTab('fonts');
+    } else if (clean === '/admin/media' && activeTab !== 'media') {
+      setActiveTab('media');
+    } else if (clean === '/admin/pages' || clean.startsWith('/admin/pages/')) {
+      if (activeTab !== 'pages') setActiveTab('pages');
+      if (clean === '/admin/pages/new') {
+        setPagesEditTarget('new');
+      } else {
+        const m = clean.match(/^\/admin\/pages\/(\d+)$/);
+        setPagesEditTarget(m ? Number(m[1]) : null);
+      }
+    }
+  }, [path, activeTab]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -774,7 +829,13 @@ export function AdminPage() {
     );
   }
 
-  const allNavItems: Array<{ id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }>; perm: string }> = [
+  const allNavItems: Array<{
+    id: AdminTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    perm: string;
+    group?: 'settings' | 'content';
+  }> = [
     { id: 'overview', label: t.admin.overview, icon: LayoutDashboard, perm: 'dashboard:read' },
     { id: 'products', label: t.admin.products, icon: Package, perm: 'products:read' },
     { id: 'brands', label: t.admin.brands, icon: Tag, perm: 'products:read' },
@@ -785,7 +846,11 @@ export function AdminPage() {
     { id: 'customers', label: isAr ? 'العملاء' : 'Customers', icon: Users, perm: 'customers:read' },
     { id: 'shipping', label: t.admin.shipping, icon: Truck, perm: 'shipping:write' },
     { id: 'messages', label: t.admin.messages, icon: Mail, perm: 'messages:read' },
-    { id: 'settings', label: t.admin.settings, icon: Settings, perm: 'settings:write' },
+    { id: 'settings', label: t.admin.settings, icon: Settings, perm: 'settings:write', group: 'settings' },
+    { id: 'theme', label: isAr ? 'المظهر والألوان' : 'Theme & Colors', icon: Palette, perm: 'settings:write', group: 'settings' },
+    { id: 'fonts', label: isAr ? 'الخطوط' : 'Fonts', icon: Type, perm: 'settings:write', group: 'settings' },
+    { id: 'media', label: isAr ? 'مدير الوسائط' : 'Media Manager', icon: ImageIcon, perm: 'media:write', group: 'content' },
+    { id: 'pages', label: isAr ? 'الصفحات' : 'Pages', icon: FileText, perm: 'settings:write', group: 'content' },
     { id: 'integrations', label: isAr ? 'التكاملات و API' : 'Integrations & Keys', icon: KeyRound, perm: 'integrations:manage' },
     { id: 'excel', label: isAr ? 'Excel / CSV' : 'Excel / CSV', icon: FileSpreadsheet, perm: 'excel:export' },
     { id: 'backups', label: isAr ? 'النسخ الاحتياطي' : 'Backups', icon: DatabaseBackup, perm: 'backup:manage' },
@@ -869,21 +934,57 @@ export function AdminPage() {
 
       <div className="mt-6 grid grid-cols-1 gap-8 lg:grid-cols-[220px_1fr]">
         <aside className="flex flex-wrap gap-1 lg:flex-col">
-          {navItems.map((item) => {
+          {navItems.map((item, idx) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
+            const prevGroup = idx > 0 ? (navItems[idx - 1] as { group?: string }).group : undefined;
+            const currGroup = (item as { group?: string }).group;
+            const showGroupHeading = currGroup && currGroup !== prevGroup;
             return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`flex items-center gap-2.5 rounded-md px-3.5 py-2.5 text-start text-xs font-medium transition-colors ${
-                  active ? 'bg-[#141412] text-[#FFFFFF]' : 'text-[#4A4640] hover:bg-[#EFECE6]'
-                }`}
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span>{item.label}</span>
-              </button>
+              <div key={item.id} className={showGroupHeading ? 'w-full lg:mt-2' : 'w-auto lg:w-full'}>
+                {showGroupHeading && (
+                  <p className="hidden px-3.5 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8A8275] lg:block">
+                    {currGroup === 'settings'
+                      ? isAr
+                        ? 'الإعدادات'
+                        : 'Settings'
+                      : isAr
+                      ? 'المحتوى'
+                      : 'Content'}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(item.id);
+                    const clean = path.replace(/\/+$/, '');
+                    if (item.id === 'theme') {
+                      navigate('/admin/theme');
+                    } else if (item.id === 'fonts') {
+                      navigate('/admin/fonts');
+                    } else if (item.id === 'media') {
+                      navigate('/admin/media');
+                    } else if (item.id === 'pages') {
+                      setPagesEditTarget(null);
+                      navigate('/admin/pages');
+                    } else if (
+                      clean === '/admin/theme' ||
+                      clean === '/admin/fonts' ||
+                      clean === '/admin/media' ||
+                      clean === '/admin/pages' ||
+                      clean.startsWith('/admin/pages/')
+                    ) {
+                      navigate('/admin');
+                    }
+                  }}
+                  className={`flex w-full items-center gap-2.5 rounded-md px-3.5 py-2.5 text-start text-xs font-medium transition-colors ${
+                    active ? 'bg-[#141412] text-[#FFFFFF]' : 'text-[#4A4640] hover:bg-[#EFECE6]'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{item.label}</span>
+                </button>
+              </div>
             );
           })}
         </aside>
@@ -1762,6 +1863,29 @@ export function AdminPage() {
             />
           )}
 
+          {activeTab === 'theme' && hasPermission('settings:write') && (
+            <ThemeSettings locale={locale} csrfToken={csrfToken} toast={panelToast} />
+          )}
+
+          {activeTab === 'fonts' && hasPermission('settings:write') && (
+            <FontSettings locale={locale} csrfToken={csrfToken} onToast={toast} />
+          )}
+
+          {activeTab === 'media' && hasPermission('media:write') && (
+            <MediaManager locale={locale} csrfToken={csrfToken} onToast={toast} />
+          )}
+
+          {activeTab === 'pages' && hasPermission('settings:write') && (
+            <PagesManager
+              locale={locale}
+              csrfToken={csrfToken}
+              onToast={toast}
+              onChanged={refreshNavPages}
+              initialEditId={pagesEditTarget}
+              onRouteChange={(subpath) => navigate(subpath)}
+            />
+          )}
+
           {activeTab === 'integrations' && hasPermission('integrations:manage') && (
             <AdminIntegrationsPanel locale={locale} csrfToken={csrfToken} toast={panelToast} />
           )}
@@ -2188,12 +2312,22 @@ export function AdminPage() {
                   onChange={(e) => setPForm({ ...pForm, image_url: e.target.value })}
                   className="flex-1 rounded border border-[#E2DDD5] bg-[#FFFFFF] px-3 py-2"
                 />
+                {hasPermission('media:write') && (
+                  <button
+                    type="button"
+                    onClick={() => setProductMediaPickerOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded border border-[#8D7242] bg-[#FFFFFF] px-3 py-2 font-medium text-[#8D7242] hover:bg-[#FAF7F0]"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5" />
+                    <span>{isAr ? 'اختر من المكتبة' : 'Choose from Media'}</span>
+                  </button>
+                )}
                 <label className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-[#141412] bg-[#FFFFFF] px-3 py-2 font-medium hover:bg-[#EFECE6]">
                   <Upload className="h-3.5 w-3.5" />
                   <span>{uploadingPhoto ? '...' : t.admin.uploadImage}</span>
                   <input
                     type="file"
-                    accept="image/jpeg,image/png,image/webp"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
                     disabled={uploadingPhoto}
                     className="hidden"
                     onChange={(e) => handlePhotoUpload(e.target.files?.[0])}
@@ -2321,6 +2455,18 @@ export function AdminPage() {
           toast={panelToast}
         />
       )}
+
+      <MediaPickerModal
+        open={productMediaPickerOpen}
+        onClose={() => setProductMediaPickerOpen(false)}
+        onSelect={(item) => {
+          setPForm((prev) => ({ ...prev, image_url: item.url }));
+          toast(isAr ? 'تم اختيار الصورة.' : 'Image selected from Media Library.', 'success');
+        }}
+        csrfToken={csrfToken}
+        defaultFolder="products"
+        locale={locale}
+      />
 
       {/* Order Status History Modal */}
       {orderHistoryModal && (

@@ -13,6 +13,9 @@ import {
 } from './auth';
 import { createCloudflareDataAdapter } from './dataAccess/cloudflareAdapter';
 import { handleEnterpriseRoutes } from './enterpriseRoutes';
+import { DEFAULT_THEME_CONFIG, validateThemePayload, type ThemeConfig } from '../theme/ThemeConfig';
+import { DEFAULT_FONT_CONFIG, validateFontPayload, type FontConfig } from '../theme/fontEngine';
+import { PAGE_SLUG_RE, validateAndNormalizeBlocks } from '../types/cms';
 import {
   DEFAULT_DOMAIN_CONFIG,
   readAllowedOriginsFromKV,
@@ -70,6 +73,7 @@ import {
   safeJsonParse,
   sanitizeImageUrl,
   slugify,
+  sniffFileMagicBytes,
 } from './validation';
 
 const MAX_JSON_BYTES = 128 * 1024;
@@ -233,6 +237,222 @@ async function handleApi(
       settings[r.key] = safeJsonParse(r.value_json, {});
     }
     return publicJsonResponse({ settings }, 60, requestId, corsOrigin);
+  }
+
+  // PUBLIC STOREFRONT THEME (KV-cached 300s, strictly whitelisted fields)
+  if (path === '/api/v1/theme' && method === 'GET') {
+    const THEME_CACHE_KEY = 'theme:v1';
+    const THEME_CACHE_TTL_SECONDS = 300;
+    try {
+      const cachedRaw = await env.CATALOG_CACHE.get(THEME_CACHE_KEY, 'text');
+      if (cachedRaw) {
+        const cached = safeJsonParse<{
+          theme?: unknown;
+          updatedAt?: string | null;
+          updatedBy?: number | null;
+        } | null>(cachedRaw, null);
+        if (cached && cached.theme) {
+          const checked = validateThemePayload(cached.theme);
+          if (checked.ok) {
+            return jsonResponse(
+              {
+                theme: checked.config,
+                updatedAt: typeof cached.updatedAt === 'string' ? cached.updatedAt : null,
+                updatedBy: typeof cached.updatedBy === 'number' ? cached.updatedBy : null,
+              },
+              200,
+              requestId,
+              corsOrigin
+            );
+          }
+        }
+      }
+    } catch {
+      // Cache read failure falls through to D1
+    }
+
+    let theme: ThemeConfig = { ...DEFAULT_THEME_CONFIG };
+    let updatedAt: string | null = null;
+    let updatedBy: number | null = null;
+
+    try {
+      const row = await env.DB.prepare(
+        `SELECT config_json, updated_at, updated_by FROM theme_settings WHERE id = 1 LIMIT 1`
+      ).first<{ config_json: string; updated_at: string; updated_by: number | null }>();
+      if (row) {
+        const parsed = safeJsonParse<unknown>(row.config_json, null);
+        const checked = validateThemePayload(parsed);
+        if (checked.ok) theme = checked.config;
+        updatedAt = row.updated_at || null;
+        updatedBy = typeof row.updated_by === 'number' ? row.updated_by : null;
+      }
+    } catch {
+      // If migration 0005 has not been applied yet, safely return default theme
+    }
+
+    const payload = { theme, updatedAt, updatedBy };
+    try {
+      await env.CATALOG_CACHE.put(THEME_CACHE_KEY, JSON.stringify(payload), {
+        expirationTtl: THEME_CACHE_TTL_SECONDS,
+      });
+    } catch {
+      // Non-fatal cache write failure
+    }
+    return jsonResponse(payload, 200, requestId, corsOrigin);
+  }
+
+  // PUBLIC STOREFRONT FONTS (KV-cached 300s)
+  if (path === '/api/v1/fonts' && method === 'GET') {
+    const FONTS_CACHE_KEY = 'fonts:v1';
+    const FONTS_CACHE_TTL_SECONDS = 300;
+    try {
+      const cachedRaw = await env.CATALOG_CACHE.get(FONTS_CACHE_KEY, 'text');
+      if (cachedRaw) {
+        const cached = safeJsonParse<{ fonts?: unknown; updatedAt?: string | null; updatedBy?: number | null } | null>(
+          cachedRaw,
+          null
+        );
+        if (cached?.fonts) {
+          const checked = validateFontPayload(cached.fonts);
+          if (checked.ok) {
+            return jsonResponse(
+              {
+                fonts: checked.config,
+                updatedAt: typeof cached.updatedAt === 'string' ? cached.updatedAt : null,
+                updatedBy: typeof cached.updatedBy === 'number' ? cached.updatedBy : null,
+              },
+              200,
+              requestId,
+              corsOrigin
+            );
+          }
+        }
+      }
+    } catch {
+      // Fall through to D1
+    }
+
+    let fonts: FontConfig = { ...DEFAULT_FONT_CONFIG };
+    let updatedAt: string | null = null;
+    let updatedBy: number | null = null;
+    try {
+      const row = await env.DB.prepare(
+        `SELECT heading_font, body_font, arabic_font, google_fonts_url, updated_at, updated_by
+         FROM font_settings WHERE id = 1 LIMIT 1`
+      ).first<{
+        heading_font: string;
+        body_font: string;
+        arabic_font: string;
+        google_fonts_url: string;
+        updated_at: string;
+        updated_by: number | null;
+      }>();
+      if (row) {
+        const checked = validateFontPayload({
+          heading_font: row.heading_font,
+          body_font: row.body_font,
+          arabic_font: row.arabic_font,
+          google_fonts_url: row.google_fonts_url || '',
+        });
+        if (checked.ok) fonts = checked.config;
+        updatedAt = row.updated_at || null;
+        updatedBy = typeof row.updated_by === 'number' ? row.updated_by : null;
+      }
+    } catch {
+      // Migration 0006 not applied yet -> safe defaults
+    }
+
+    const payload = { fonts, updatedAt, updatedBy };
+    try {
+      await env.CATALOG_CACHE.put(FONTS_CACHE_KEY, JSON.stringify(payload), {
+        expirationTtl: FONTS_CACHE_TTL_SECONDS,
+      });
+    } catch {
+      // Non-fatal
+    }
+    return jsonResponse(payload, 200, requestId, corsOrigin);
+  }
+
+  // PUBLIC DYNAMIC PAGES LIST & DETAIL
+  if (path === '/api/v1/pages' && method === 'GET') {
+    try {
+      const res = await env.DB.prepare(
+        `SELECT slug, title_ar, title_en, show_in_header, show_in_footer, display_order
+         FROM pages
+         WHERE is_published = 1
+         ORDER BY display_order ASC, id ASC`
+      ).all<{
+        slug: string;
+        title_ar: string;
+        title_en: string;
+        show_in_header: number;
+        show_in_footer: number;
+        display_order: number;
+      }>();
+      return publicJsonResponse(
+        {
+          pages: res.results.map((r) => ({
+            slug: r.slug,
+            title_ar: r.title_ar,
+            title_en: r.title_en,
+            show_in_header: Boolean(r.show_in_header),
+            show_in_footer: Boolean(r.show_in_footer),
+            display_order: Number(r.display_order),
+          })),
+        },
+        60,
+        requestId,
+        corsOrigin
+      );
+    } catch {
+      return publicJsonResponse({ pages: [] }, 60, requestId, corsOrigin);
+    }
+  }
+
+  const publicPageMatch = path.match(/^\/api\/v1\/pages\/([a-z0-9-]+)$/);
+  if (publicPageMatch && method === 'GET') {
+    const slug = publicPageMatch[1];
+    try {
+      const row = await env.DB.prepare(
+        `SELECT id, slug, title_ar, title_en, content_json, seo_title_ar, seo_title_en,
+                seo_description_ar, seo_description_en, is_published, show_in_header,
+                show_in_footer, display_order, created_at, updated_at
+         FROM pages
+         WHERE slug = ? AND is_published = 1
+         LIMIT 1`
+      )
+        .bind(slug)
+        .first<Record<string, unknown>>();
+      if (!row) return errorResponse('Page not found.', 404, requestId, corsOrigin, 'NOT_FOUND');
+      const rawBlocks = safeJsonParse<unknown>(String(row.content_json || '[]'), []);
+      const blocks = validateAndNormalizeBlocks(rawBlocks) || [];
+      return publicJsonResponse(
+        {
+          page: {
+            id: Number(row.id),
+            slug: String(row.slug),
+            title_ar: String(row.title_ar),
+            title_en: String(row.title_en),
+            content_json: blocks,
+            seo_title_ar: String(row.seo_title_ar || ''),
+            seo_title_en: String(row.seo_title_en || ''),
+            seo_description_ar: String(row.seo_description_ar || ''),
+            seo_description_en: String(row.seo_description_en || ''),
+            is_published: Boolean(row.is_published),
+            show_in_header: Boolean(row.show_in_header),
+            show_in_footer: Boolean(row.show_in_footer),
+            display_order: Number(row.display_order),
+            created_at: String(row.created_at),
+            updated_at: String(row.updated_at),
+          },
+        },
+        60,
+        requestId,
+        corsOrigin
+      );
+    } catch {
+      return errorResponse('Page not found.', 404, requestId, corsOrigin, 'NOT_FOUND');
+    }
   }
 
   if (path === '/api/v1/shipping/options' && method === 'GET') {
@@ -504,6 +724,25 @@ async function handleApi(
         'X-Content-Type-Options': 'nosniff',
       },
     });
+  }
+
+  // PUBLIC R2 MEDIA MANAGER DELIVERY (/api/v1/media/media/{uuid}.{ext} or /api/v1/media/{uuid}.{ext})
+  const managedMediaMatch = path.match(/^\/api\/v1\/media\/(?:media\/)?([a-f0-9-]{8,64}\.(?:jpg|jpeg|png|webp|gif|svg))$/i);
+  if (managedMediaMatch && method === 'GET') {
+    const filename = managedMediaMatch[1];
+    const obj = await readR2Object(env.MEDIA_BUCKET, `media/${filename}`);
+    if (!obj) return errorResponse('Media not found.', 404, requestId, corsOrigin);
+    const bytes = await obj.arrayBuffer();
+    const contentType = obj.httpMetadata?.contentType || 'application/octet-stream';
+    const headers: Record<string, string> = {
+      'Content-Type': contentType,
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'X-Content-Type-Options': 'nosniff',
+    };
+    if (contentType === 'image/svg+xml' || filename.toLowerCase().endsWith('.svg')) {
+      headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+    }
+    return new Response(bytes, { status: 200, headers });
   }
 
   if (path === '/api/v1/prescriptions/upload' && method === 'POST') {
@@ -1941,31 +2180,6 @@ async function handleApi(
     return jsonResponse({ ok: true }, 200, requestId, corsOrigin);
   }
 
-  if (path === '/api/v1/admin/media/upload' && method === 'POST') {
-    const auth = await requirePermission(request, env, 'media:write', requestId, corsOrigin);
-    if (auth instanceof Response) return auth;
-    const formData = await request.formData().catch(() => null);
-    if (!formData) return errorResponse('Multipart form data required.', 400, requestId, corsOrigin);
-    const file = formData.get('file');
-    if (!(file instanceof File)) return errorResponse('Image file required.', 400, requestId, corsOrigin);
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    try {
-      const stored = await storePublicProductImage(env.MEDIA_BUCKET, bytes);
-      const productId = safeInt(formData.get('productId'), 0);
-      if (productId > 0 && stored.publicUrl) {
-        await env.DB.prepare(
-          `INSERT INTO product_images (product_id, object_key, url, alt_en, alt_ar) VALUES (?, ?, ?, ?, ?)`
-        )
-          .bind(productId, stored.objectKey, stored.publicUrl, '', '')
-          .run();
-      }
-      await writeAuditLog(env.DB, auth, 'media.upload', 'r2_object', stored.objectKey, { mimeType: stored.mimeType, sizeBytes: stored.sizeBytes }, requestId);
-      return jsonResponse({ ok: true, ...stored }, 201, requestId, corsOrigin);
-    } catch (err) {
-      return errorResponse(err instanceof Error ? err.message : 'Upload rejected.', 400, requestId, corsOrigin);
-    }
-  }
-
   // ADMIN BRANDS (EISSA ALY locked order #1, private_label)
   if (path === '/api/v1/admin/brands' && method === 'GET') {
     const auth = await requirePermission(request, env, 'products:read', requestId, corsOrigin);
@@ -2420,6 +2634,686 @@ async function handleApi(
     }
     await writeAuditLog(env.DB, auth, 'settings.update', 'site_setting', key, {}, requestId);
     return jsonResponse({ ok: true }, 200, requestId, corsOrigin);
+  }
+
+  // ADMIN THEME SETTINGS (owner / manager via 'settings:write')
+  if (path === '/api/v1/admin/theme' && method === 'GET') {
+    const auth = await requirePermission(request, env, 'settings:write', requestId, corsOrigin);
+    if (auth instanceof Response) return auth;
+
+    let theme: ThemeConfig = { ...DEFAULT_THEME_CONFIG };
+    let updatedAt: string | null = null;
+    let updatedBy: number | null = null;
+    let updatedByName: string | null = null;
+
+    try {
+      const row = await env.DB.prepare(
+        `SELECT t.config_json, t.updated_at, t.updated_by, u.full_name, u.username
+         FROM theme_settings t
+         LEFT JOIN users u ON u.id = t.updated_by
+         WHERE t.id = 1
+         LIMIT 1`
+      ).first<{
+        config_json: string;
+        updated_at: string;
+        updated_by: number | null;
+        full_name: string | null;
+        username: string | null;
+      }>();
+      if (row) {
+        const parsed = safeJsonParse<unknown>(row.config_json, null);
+        const checked = validateThemePayload(parsed);
+        if (checked.ok) theme = checked.config;
+        updatedAt = row.updated_at || null;
+        updatedBy = typeof row.updated_by === 'number' ? row.updated_by : null;
+        updatedByName = row.full_name || row.username || null;
+      }
+    } catch {
+      // If migration 0005 has not been applied yet, safely return default theme
+    }
+
+    return jsonResponse({ theme, updatedAt, updatedBy, updatedByName }, 200, requestId, corsOrigin);
+  }
+
+  if (path === '/api/v1/admin/theme' && method === 'PUT') {
+    const auth = await requirePermission(request, env, 'settings:write', requestId, corsOrigin);
+    if (auth instanceof Response) return auth;
+
+    const body = await readJsonBody<unknown>(request);
+    if (!body) {
+      return errorResponse('Invalid JSON body.', 400, requestId, corsOrigin, 'INVALID_BODY');
+    }
+
+    const validated = validateThemePayload(body);
+    if (!validated.ok) {
+      return errorResponse(validated.error, 400, requestId, corsOrigin, 'INVALID_THEME');
+    }
+
+    const configJson = JSON.stringify(validated.config);
+    await env.DB.prepare(
+      `INSERT INTO theme_settings (id, config_json, updated_at, updated_by)
+       VALUES (1, ?, datetime('now'), ?)
+       ON CONFLICT(id) DO UPDATE SET
+         config_json = excluded.config_json,
+         updated_at = datetime('now'),
+         updated_by = excluded.updated_by`
+    )
+      .bind(configJson, auth.id)
+      .run();
+
+    try {
+      await env.CATALOG_CACHE.delete('theme:v1');
+    } catch {
+      // Non-fatal cache invalidation error
+    }
+
+    const savedRow = await env.DB.prepare(
+      `SELECT updated_at FROM theme_settings WHERE id = 1 LIMIT 1`
+    ).first<{ updated_at: string }>();
+    const updatedAt = savedRow?.updated_at || new Date().toISOString();
+
+    await writeAuditLog(
+      env.DB,
+      auth,
+      'theme.update',
+      'theme_settings',
+      1,
+      {
+        name: validated.config.name,
+        primary: validated.config.primary,
+        secondary: validated.config.secondary,
+        accent: validated.config.accent,
+        glowIntensity: validated.config.glowIntensity,
+        mode: validated.config.mode,
+      },
+      requestId
+    );
+
+    return jsonResponse(
+      {
+        ok: true,
+        theme: validated.config,
+        updatedAt,
+        updatedBy: auth.id,
+        updatedByName: auth.fullName || auth.username,
+      },
+      200,
+      requestId,
+      corsOrigin
+    );
+  }
+
+  // ADMIN FONT MANAGER (owner / manager via 'settings:write')
+  if (path === '/api/v1/admin/fonts' && method === 'GET') {
+    const auth = await requirePermission(request, env, 'settings:write', requestId, corsOrigin);
+    if (auth instanceof Response) return auth;
+
+    let fonts: FontConfig = { ...DEFAULT_FONT_CONFIG };
+    let updatedAt: string | null = null;
+    let updatedBy: number | null = null;
+    let updatedByName: string | null = null;
+    try {
+      const row = await env.DB.prepare(
+        `SELECT f.heading_font, f.body_font, f.arabic_font, f.google_fonts_url,
+                f.updated_at, f.updated_by, u.full_name, u.username
+         FROM font_settings f
+         LEFT JOIN users u ON u.id = f.updated_by
+         WHERE f.id = 1
+         LIMIT 1`
+      ).first<{
+        heading_font: string;
+        body_font: string;
+        arabic_font: string;
+        google_fonts_url: string;
+        updated_at: string;
+        updated_by: number | null;
+        full_name: string | null;
+        username: string | null;
+      }>();
+      if (row) {
+        const checked = validateFontPayload({
+          heading_font: row.heading_font,
+          body_font: row.body_font,
+          arabic_font: row.arabic_font,
+          google_fonts_url: row.google_fonts_url || '',
+        });
+        if (checked.ok) fonts = checked.config;
+        updatedAt = row.updated_at || null;
+        updatedBy = typeof row.updated_by === 'number' ? row.updated_by : null;
+        updatedByName = row.full_name || row.username || null;
+      }
+    } catch {
+      // Safe defaults
+    }
+    return jsonResponse({ fonts, updatedAt, updatedBy, updatedByName }, 200, requestId, corsOrigin);
+  }
+
+  if (path === '/api/v1/admin/fonts' && method === 'PUT') {
+    const auth = await requirePermission(request, env, 'settings:write', requestId, corsOrigin);
+    if (auth instanceof Response) return auth;
+
+    const body = await readJsonBody<unknown>(request);
+    if (!body) return errorResponse('Invalid JSON body.', 400, requestId, corsOrigin, 'INVALID_BODY');
+
+    const validated = validateFontPayload(body);
+    if (!validated.ok) return errorResponse(validated.error, 400, requestId, corsOrigin, 'INVALID_FONTS');
+
+    await env.DB.prepare(
+      `INSERT INTO font_settings (id, heading_font, body_font, arabic_font, google_fonts_url, updated_at, updated_by)
+       VALUES (1, ?, ?, ?, ?, datetime('now'), ?)
+       ON CONFLICT(id) DO UPDATE SET
+         heading_font = excluded.heading_font,
+         body_font = excluded.body_font,
+         arabic_font = excluded.arabic_font,
+         google_fonts_url = excluded.google_fonts_url,
+         updated_at = datetime('now'),
+         updated_by = excluded.updated_by`
+    )
+      .bind(
+        validated.config.heading_font,
+        validated.config.body_font,
+        validated.config.arabic_font,
+        validated.config.google_fonts_url,
+        auth.id
+      )
+      .run();
+
+    try {
+      await env.CATALOG_CACHE.delete('fonts:v1');
+    } catch {
+      // Non-fatal
+    }
+
+    const savedRow = await env.DB.prepare(`SELECT updated_at FROM font_settings WHERE id = 1 LIMIT 1`).first<{
+      updated_at: string;
+    }>();
+    const updatedAt = savedRow?.updated_at || new Date().toISOString();
+
+    await writeAuditLog(
+      env.DB,
+      auth,
+      'fonts.update',
+      'font_settings',
+      1,
+      {
+        heading_font: validated.config.heading_font,
+        body_font: validated.config.body_font,
+        arabic_font: validated.config.arabic_font,
+      },
+      requestId
+    );
+
+    return jsonResponse(
+      {
+        ok: true,
+        fonts: validated.config,
+        updatedAt,
+        updatedBy: auth.id,
+        updatedByName: auth.fullName || auth.username,
+      },
+      200,
+      requestId,
+      corsOrigin
+    );
+  }
+
+  // ADMIN R2 MEDIA MANAGER (uses existing 'media:write' permission held by owner/manager/catalog_staff)
+  if (path === '/api/v1/admin/media' && method === 'GET') {
+    const auth = await requirePermission(request, env, 'media:write', requestId, corsOrigin);
+    if (auth instanceof Response) return auth;
+
+    const folderFilter = cleanText(url.searchParams.get('folder'), 60);
+    const searchQ = cleanText(url.searchParams.get('q'), 80);
+    const limit = Math.min(Math.max(safeInt(url.searchParams.get('limit'), 40), 1), 100);
+    const offset = Math.max(safeInt(url.searchParams.get('cursor'), 0), 0);
+
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+    if (folderFilter) {
+      conditions.push(`folder = ?`);
+      params.push(folderFilter);
+    }
+    if (searchQ) {
+      conditions.push(`original_name LIKE ? ESCAPE '\\'`);
+      params.push(`%${escapeSqlLike(searchQ)}%`);
+    }
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+    try {
+      const rows = await env.DB.prepare(
+        `SELECT id, r2_key, url, mime, size_bytes, original_name, folder, created_at
+         FROM media_files
+         ${whereClause}
+         ORDER BY created_at DESC, id DESC
+         LIMIT ? OFFSET ?`
+      )
+        .bind(...params, limit + 1, offset)
+        .all<{
+          id: string;
+          r2_key: string;
+          url: string;
+          mime: string;
+          size_bytes: number;
+          original_name: string;
+          folder: string;
+          created_at: string;
+        }>();
+
+      const hasMore = rows.results.length > limit;
+      const pageItems = rows.results.slice(0, limit).map((r) => ({
+        id: r.id,
+        url: r.url,
+        key: r.r2_key,
+        size: Number(r.size_bytes),
+        mime: r.mime,
+        original_name: r.original_name || '',
+        folder: r.folder || '',
+        created_at: r.created_at,
+      }));
+
+      const folderRows = await env.DB.prepare(
+        `SELECT DISTINCT folder FROM media_files WHERE folder != '' ORDER BY folder ASC LIMIT 50`
+      ).all<{ folder: string }>();
+
+      return jsonResponse(
+        {
+          items: pageItems,
+          nextCursor: hasMore ? String(offset + limit) : null,
+          folders: folderRows.results.map((f) => f.folder),
+        },
+        200,
+        requestId,
+        corsOrigin
+      );
+    } catch {
+      return jsonResponse({ items: [], nextCursor: null, folders: [] }, 200, requestId, corsOrigin);
+    }
+  }
+
+  if (path === '/api/v1/admin/media/upload' && method === 'POST') {
+    const auth = await requirePermission(request, env, 'media:write', requestId, corsOrigin);
+    if (auth instanceof Response) return auth;
+
+    const formData = await request.formData().catch(() => null);
+    if (!formData) return errorResponse('Multipart form data required.', 400, requestId, corsOrigin);
+
+    const fileEntry = formData.get('file');
+    if (!(fileEntry instanceof File)) {
+      return errorResponse('Missing image file field "file".', 400, requestId, corsOrigin);
+    }
+
+    const MAX_MEDIA_BYTES = 5 * 1024 * 1024;
+    if (fileEntry.size <= 0 || fileEntry.size > MAX_MEDIA_BYTES) {
+      return errorResponse('Image size must be between 1 byte and 5 MB.', 400, requestId, corsOrigin);
+    }
+
+    const MIME_EXT_MAP: Record<string, string> = {
+      'image/jpeg': 'jpg',
+      'image/png': 'png',
+      'image/webp': 'webp',
+      'image/gif': 'gif',
+      'image/svg+xml': 'svg',
+    };
+    const declaredMime = (fileEntry.type || '').toLowerCase();
+    const ext = MIME_EXT_MAP[declaredMime];
+    if (!ext) {
+      return errorResponse(
+        'Unsupported image type. Allowed: JPEG, PNG, WebP, GIF, SVG.',
+        400,
+        requestId,
+        corsOrigin
+      );
+    }
+
+    const bytes = new Uint8Array(await fileEntry.arrayBuffer());
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_MEDIA_BYTES) {
+      return errorResponse('Image size must be between 1 byte and 5 MB.', 400, requestId, corsOrigin);
+    }
+
+    // Verify file content (magic bytes for raster, script/event check for SVG)
+    if (declaredMime === 'image/svg+xml') {
+      const svgText = new TextDecoder().decode(bytes).trim();
+      if (!svgText.toLowerCase().includes('<svg')) {
+        return errorResponse('Invalid SVG content.', 400, requestId, corsOrigin);
+      }
+      if (/<\s*(script|foreignobject|iframe|object|embed)\b|javascript:|\bon[a-z]+\s*=/i.test(svgText)) {
+        return errorResponse('SVG contains disallowed active content.', 400, requestId, corsOrigin);
+      }
+    } else if (declaredMime === 'image/gif') {
+      const isGif =
+        bytes.length >= 6 &&
+        bytes[0] === 0x47 &&
+        bytes[1] === 0x49 &&
+        bytes[2] === 0x46 &&
+        bytes[3] === 0x38;
+      if (!isGif) {
+        return errorResponse('Invalid GIF file signature.', 400, requestId, corsOrigin);
+      }
+    } else {
+      const detected = sniffFileMagicBytes(bytes, false);
+      if (!detected || detected.mimeType !== declaredMime) {
+        return errorResponse('Image file content does not match declared MIME type.', 400, requestId, corsOrigin);
+      }
+    }
+
+    const rawFolder = cleanText(formData.get('folder'), 40).toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    const id = crypto.randomUUID();
+    const r2Key = `media/${id}.${ext}`;
+    const publicUrl = `/api/v1/media/${id}.${ext}`;
+    const originalName = cleanText(fileEntry.name, 160).replace(/[^\w.\-\s\u0600-\u06FF]/g, '');
+
+    await env.MEDIA_BUCKET.put(r2Key, bytes, {
+      httpMetadata: { contentType: declaredMime },
+      customMetadata: { visibility: 'public', mediaId: id, folder: rawFolder },
+    });
+
+    await env.DB.prepare(
+      `INSERT INTO media_files (id, r2_key, url, mime, size_bytes, original_name, folder, uploaded_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(id, r2Key, publicUrl, declaredMime, bytes.byteLength, originalName, rawFolder, auth.id)
+      .run();
+
+    const productId = safeInt(formData.get('productId'), 0);
+    if (productId > 0) {
+      await env.DB.prepare(
+        `INSERT INTO product_images (product_id, object_key, url, alt_en, alt_ar) VALUES (?, ?, ?, ?, ?)`
+      )
+        .bind(productId, r2Key, publicUrl, '', '')
+        .run();
+    }
+
+    await writeAuditLog(
+      env.DB,
+      auth,
+      'media.upload',
+      'media_file',
+      id,
+      { r2Key, mime: declaredMime, size: bytes.byteLength, folder: rawFolder, productId: productId || undefined },
+      requestId
+    );
+
+    return jsonResponse(
+      {
+        ok: true,
+        id,
+        url: publicUrl,
+        publicUrl,
+        key: r2Key,
+        objectKey: r2Key,
+        size: bytes.byteLength,
+        sizeBytes: bytes.byteLength,
+        mime: declaredMime,
+        mimeType: declaredMime,
+        original_name: originalName,
+        folder: rawFolder,
+        created_at: new Date().toISOString(),
+      },
+      201,
+      requestId,
+      corsOrigin
+    );
+  }
+
+  const adminMediaDeleteMatch = path.match(/^\/api\/v1\/admin\/media\/([a-f0-9-]{8,64})$/i);
+  if (adminMediaDeleteMatch && method === 'DELETE') {
+    const auth = await requirePermission(request, env, 'media:write', requestId, corsOrigin);
+    if (auth instanceof Response) return auth;
+
+    const mediaId = adminMediaDeleteMatch[1];
+    const existing = await env.DB.prepare(
+      `SELECT id, r2_key, original_name FROM media_files WHERE id = ? LIMIT 1`
+    )
+      .bind(mediaId)
+      .first<{ id: string; r2_key: string; original_name: string }>();
+    if (!existing) return errorResponse('Media file not found.', 404, requestId, corsOrigin);
+
+    await env.MEDIA_BUCKET.delete(existing.r2_key).catch(() => {});
+    await env.DB.prepare(`DELETE FROM media_files WHERE id = ?`).bind(mediaId).run();
+    await writeAuditLog(
+      env.DB,
+      auth,
+      'media.delete',
+      'media_file',
+      mediaId,
+      { r2Key: existing.r2_key, originalName: existing.original_name },
+      requestId
+    );
+    return jsonResponse({ ok: true, id: mediaId }, 200, requestId, corsOrigin);
+  }
+
+  // ADMIN DYNAMIC PAGES MANAGER (owner / manager via 'settings:write')
+  if (path === '/api/v1/admin/pages' && method === 'GET') {
+    const auth = await requirePermission(request, env, 'settings:write', requestId, corsOrigin);
+    if (auth instanceof Response) return auth;
+
+    try {
+      const res = await env.DB.prepare(
+        `SELECT id, slug, title_ar, title_en, is_published, show_in_header, show_in_footer,
+                display_order, created_at, updated_at
+         FROM pages
+         ORDER BY display_order ASC, id DESC`
+      ).all<Record<string, unknown>>();
+      return jsonResponse(
+        {
+          pages: res.results.map((r) => ({
+            id: Number(r.id),
+            slug: String(r.slug),
+            title_ar: String(r.title_ar),
+            title_en: String(r.title_en),
+            is_published: Boolean(r.is_published),
+            show_in_header: Boolean(r.show_in_header),
+            show_in_footer: Boolean(r.show_in_footer),
+            display_order: Number(r.display_order),
+            created_at: String(r.created_at),
+            updated_at: String(r.updated_at),
+          })),
+        },
+        200,
+        requestId,
+        corsOrigin
+      );
+    } catch {
+      return jsonResponse({ pages: [] }, 200, requestId, corsOrigin);
+    }
+  }
+
+  const adminPageIdMatch = path.match(/^\/api\/v1\/admin\/pages\/(\d+)$/);
+  if (adminPageIdMatch && method === 'GET') {
+    const auth = await requirePermission(request, env, 'settings:write', requestId, corsOrigin);
+    if (auth instanceof Response) return auth;
+
+    const pageId = parseInt(adminPageIdMatch[1], 10);
+    const row = await env.DB.prepare(`SELECT * FROM pages WHERE id = ? LIMIT 1`)
+      .bind(pageId)
+      .first<Record<string, unknown>>();
+    if (!row) return errorResponse('Page not found.', 404, requestId, corsOrigin);
+    const rawBlocks = safeJsonParse<unknown>(String(row.content_json || '[]'), []);
+    return jsonResponse(
+      {
+        page: {
+          id: Number(row.id),
+          slug: String(row.slug),
+          title_ar: String(row.title_ar),
+          title_en: String(row.title_en),
+          content_json: validateAndNormalizeBlocks(rawBlocks) || [],
+          seo_title_ar: String(row.seo_title_ar || ''),
+          seo_title_en: String(row.seo_title_en || ''),
+          seo_description_ar: String(row.seo_description_ar || ''),
+          seo_description_en: String(row.seo_description_en || ''),
+          is_published: Boolean(row.is_published),
+          show_in_header: Boolean(row.show_in_header),
+          show_in_footer: Boolean(row.show_in_footer),
+          display_order: Number(row.display_order),
+          created_at: String(row.created_at),
+          updated_at: String(row.updated_at),
+          updated_by: row.updated_by !== null ? Number(row.updated_by) : null,
+        },
+      },
+      200,
+      requestId,
+      corsOrigin
+    );
+  }
+
+  if (path === '/api/v1/admin/pages' && method === 'POST') {
+    const auth = await requirePermission(request, env, 'settings:write', requestId, corsOrigin);
+    if (auth instanceof Response) return auth;
+
+    const body = await readJsonBody<Record<string, unknown>>(request);
+    if (!body) return errorResponse('Invalid JSON body.', 400, requestId, corsOrigin);
+
+    const titleAr = cleanText(body.title_ar, 160);
+    const titleEn = cleanText(body.title_en, 160);
+    const slug = cleanText(body.slug, 80).toLowerCase();
+    if (!titleAr || !titleEn) {
+      return errorResponse('Both title_ar and title_en are required.', 400, requestId, corsOrigin);
+    }
+    if (!slug || !PAGE_SLUG_RE.test(slug)) {
+      return errorResponse('Invalid slug. Use lowercase letters, numbers, and hyphens only.', 400, requestId, corsOrigin);
+    }
+    const blocks = validateAndNormalizeBlocks(body.content_json ?? []);
+    if (!blocks) {
+      return errorResponse('Invalid content_json blocks array.', 400, requestId, corsOrigin);
+    }
+
+    try {
+      const result = await env.DB.prepare(
+        `INSERT INTO pages (
+           slug, title_ar, title_en, content_json,
+           seo_title_ar, seo_title_en, seo_description_ar, seo_description_en,
+           is_published, show_in_header, show_in_footer, display_order, updated_by
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          slug,
+          titleAr,
+          titleEn,
+          JSON.stringify(blocks),
+          cleanText(body.seo_title_ar, 160),
+          cleanText(body.seo_title_en, 160),
+          cleanText(body.seo_description_ar, 320),
+          cleanText(body.seo_description_en, 320),
+          body.is_published ? 1 : 0,
+          body.show_in_header ? 1 : 0,
+          body.show_in_footer ? 1 : 0,
+          safeInt(body.display_order, 100),
+          auth.id
+        )
+        .run();
+      const newId = Number(result.meta.last_row_id || 0);
+      await writeAuditLog(
+        env.DB,
+        auth,
+        'page.create',
+        'page',
+        newId,
+        { slug, isPublished: Boolean(body.is_published) },
+        requestId
+      );
+      return jsonResponse({ ok: true, id: newId, slug }, 201, requestId, corsOrigin);
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        return errorResponse('A page with this slug already exists.', 409, requestId, corsOrigin, 'DUPLICATE_SLUG');
+      }
+      throw err;
+    }
+  }
+
+  if (adminPageIdMatch && method === 'PUT') {
+    const auth = await requirePermission(request, env, 'settings:write', requestId, corsOrigin);
+    if (auth instanceof Response) return auth;
+
+    const pageId = parseInt(adminPageIdMatch[1], 10);
+    const existing = await env.DB.prepare(`SELECT * FROM pages WHERE id = ? LIMIT 1`)
+      .bind(pageId)
+      .first<Record<string, unknown>>();
+    if (!existing) return errorResponse('Page not found.', 404, requestId, corsOrigin);
+
+    const body = await readJsonBody<Record<string, unknown>>(request);
+    if (!body) return errorResponse('Invalid JSON body.', 400, requestId, corsOrigin);
+
+    const slug = body.slug !== undefined ? cleanText(body.slug, 80).toLowerCase() : String(existing.slug);
+    if (!slug || !PAGE_SLUG_RE.test(slug)) {
+      return errorResponse('Invalid slug. Use lowercase letters, numbers, and hyphens only.', 400, requestId, corsOrigin);
+    }
+    const titleAr = body.title_ar !== undefined ? cleanText(body.title_ar, 160) : String(existing.title_ar);
+    const titleEn = body.title_en !== undefined ? cleanText(body.title_en, 160) : String(existing.title_en);
+    if (!titleAr || !titleEn) {
+      return errorResponse('Both title_ar and title_en are required.', 400, requestId, corsOrigin);
+    }
+
+    let blocksJson = String(existing.content_json || '[]');
+    if (body.content_json !== undefined) {
+      const normalized = validateAndNormalizeBlocks(body.content_json);
+      if (!normalized) {
+        return errorResponse('Invalid content_json blocks array.', 400, requestId, corsOrigin);
+      }
+      blocksJson = JSON.stringify(normalized);
+    }
+
+    try {
+      await env.DB.prepare(
+        `UPDATE pages SET
+           slug = ?, title_ar = ?, title_en = ?, content_json = ?,
+           seo_title_ar = ?, seo_title_en = ?, seo_description_ar = ?, seo_description_en = ?,
+           is_published = ?, show_in_header = ?, show_in_footer = ?, display_order = ?,
+           updated_at = datetime('now'), updated_by = ?
+         WHERE id = ?`
+      )
+        .bind(
+          slug,
+          titleAr,
+          titleEn,
+          blocksJson,
+          body.seo_title_ar !== undefined ? cleanText(body.seo_title_ar, 160) : String(existing.seo_title_ar || ''),
+          body.seo_title_en !== undefined ? cleanText(body.seo_title_en, 160) : String(existing.seo_title_en || ''),
+          body.seo_description_ar !== undefined
+            ? cleanText(body.seo_description_ar, 320)
+            : String(existing.seo_description_ar || ''),
+          body.seo_description_en !== undefined
+            ? cleanText(body.seo_description_en, 320)
+            : String(existing.seo_description_en || ''),
+          body.is_published !== undefined ? (body.is_published ? 1 : 0) : Number(existing.is_published),
+          body.show_in_header !== undefined ? (body.show_in_header ? 1 : 0) : Number(existing.show_in_header),
+          body.show_in_footer !== undefined ? (body.show_in_footer ? 1 : 0) : Number(existing.show_in_footer),
+          body.display_order !== undefined ? safeInt(body.display_order, 100) : Number(existing.display_order),
+          auth.id,
+          pageId
+        )
+        .run();
+
+      await writeAuditLog(
+        env.DB,
+        auth,
+        'page.update',
+        'page',
+        pageId,
+        { slug, isPublished: body.is_published !== undefined ? Boolean(body.is_published) : Boolean(existing.is_published) },
+        requestId
+      );
+      return jsonResponse({ ok: true, id: pageId, slug }, 200, requestId, corsOrigin);
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        return errorResponse('A page with this slug already exists.', 409, requestId, corsOrigin, 'DUPLICATE_SLUG');
+      }
+      throw err;
+    }
+  }
+
+  if (adminPageIdMatch && method === 'DELETE') {
+    const auth = await requirePermission(request, env, 'settings:write', requestId, corsOrigin);
+    if (auth instanceof Response) return auth;
+
+    const pageId = parseInt(adminPageIdMatch[1], 10);
+    const existing = await env.DB.prepare(`SELECT id, slug FROM pages WHERE id = ? LIMIT 1`)
+      .bind(pageId)
+      .first<{ id: number; slug: string }>();
+    if (!existing) return errorResponse('Page not found.', 404, requestId, corsOrigin);
+
+    await env.DB.prepare(`DELETE FROM pages WHERE id = ?`).bind(pageId).run();
+    await writeAuditLog(env.DB, auth, 'page.delete', 'page', pageId, { slug: existing.slug }, requestId);
+    return jsonResponse({ ok: true, id: pageId }, 200, requestId, corsOrigin);
   }
 
   // ADMIN CONTACT MESSAGES

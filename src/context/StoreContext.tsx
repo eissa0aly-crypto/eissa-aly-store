@@ -11,6 +11,7 @@ import type {
   Product,
   SiteSettings,
 } from '../types/store';
+import type { DynamicPageSummary } from '../types/cms';
 
 interface Toast {
   id: number;
@@ -30,8 +31,10 @@ interface StoreContextValue {
   brands: Brand[];
   categories: Category[];
   settings: SiteSettings;
+  navPages: DynamicPageSummary[];
   refreshCatalogMeta: () => Promise<void>;
   refreshSettings: () => Promise<void>;
+  refreshNavPages: () => Promise<void>;
   cart: CartItem[];
   cartOpen: boolean;
   setCartOpen: (open: boolean) => void;
@@ -89,6 +92,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [brands, setBrands] = useState<Brand[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [settings, setSettings] = useState<SiteSettings>({});
+  const [navPages, setNavPages] = useState<DynamicPageSummary[]>([]);
   const [cart, setCart] = useState<CartItem[]>(() => readStorage<CartItem[]>(LS_CART, []));
   const [cartOpen, setCartOpen] = useState(false);
   const [wishlist, setWishlist] = useState<Product[]>(() => readStorage<Product[]>(LS_WISHLIST, []));
@@ -150,10 +154,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const refreshNavPages = useCallback(async () => {
+    try {
+      const pRes = await api.getPages();
+      setNavPages(Array.isArray(pRes.pages) ? pRes.pages : []);
+    } catch {
+      // Gracefully keep previous dynamic navigation pages
+    }
+  }, []);
+
   useEffect(() => {
     refreshCatalogMeta();
     refreshSettings();
-  }, [refreshCatalogMeta, refreshSettings]);
+    refreshNavPages();
+  }, [refreshCatalogMeta, refreshSettings, refreshNavPages]);
 
   useEffect(() => {
     const onPop = () => {
@@ -269,8 +283,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     brands,
     categories,
     settings,
+    navPages,
     refreshCatalogMeta,
     refreshSettings,
+    refreshNavPages,
     cart,
     cartOpen,
     setCartOpen,

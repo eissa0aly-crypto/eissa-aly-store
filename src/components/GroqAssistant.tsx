@@ -74,30 +74,30 @@ export function GroqAssistant() {
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="flex items-center gap-2 rounded-full bg-[#141412] px-4 py-3 text-xs font-medium tracking-wide text-[#F7F5F2] shadow-lg transition-transform hover:-translate-y-0.5 hover:bg-[#2A2925]"
+          className="neon-gradient glow-border flex items-center gap-2 rounded-full border border-transparent px-4 py-3 text-xs font-semibold tracking-wide shadow-lg transition-transform hover:-translate-y-0.5"
         >
           <MessageSquare className="h-4 w-4" />
           <span className="whitespace-nowrap">{t.assistant.button}</span>
         </button>
       ) : (
-        <div className="flex h-[480px] max-h-[80vh] w-[350px] max-w-[90vw] flex-col overflow-hidden rounded-xl border border-[#E2DDD5] bg-[#FFFFFF] shadow-xl ea-fade-in">
-          <div className="flex items-center justify-between bg-[#141412] px-4 py-3.5 text-[#F7F5F2]">
+        <div className="glow-card flex h-[480px] max-h-[80vh] w-[350px] max-w-[90vw] flex-col overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-xl ea-fade-in">
+          <div className="flex items-center justify-between border-b border-[var(--color-inverse-border)] bg-[var(--color-inverse-bg)] px-4 py-3.5 text-[var(--color-inverse-text)]">
             <div>
               <p className="text-sm font-medium">{t.assistant.title}</p>
-              <p className="text-[11px] text-[#C7BFAE]">{t.assistant.subtitle}</p>
+              <p className="text-[11px] text-[var(--color-inverse-muted)]">{t.assistant.subtitle}</p>
             </div>
             <button
               type="button"
               onClick={() => setOpen(false)}
               aria-label={t.catalog.close}
-              className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[#2A2925]"
+              className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-primary)]"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
 
-          <div className="flex-1 space-y-3 overflow-y-auto bg-[#F7F5F2] p-4 text-sm">
-            <div className="rounded-lg border border-[#E2DDD5] bg-[#FFFFFF] p-3 text-xs leading-relaxed text-[#4A4640]">
+          <div className="flex-1 space-y-3 overflow-y-auto bg-[var(--color-bg)] p-4 text-sm">
+            <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-xs leading-relaxed text-[var(--color-text-muted)]">
               {t.assistant.greeting}
             </div>
 
@@ -106,8 +106,8 @@ export function GroqAssistant() {
                 <div
                   className={`max-w-[88%] rounded-lg px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-line ${
                     m.role === 'user'
-                      ? 'bg-[#141412] text-[#FFFFFF]'
-                      : 'border border-[#E2DDD5] bg-[#FFFFFF] text-[#141412]'
+                      ? 'bg-[var(--color-primary)] text-[var(--color-on-primary)]'
+                      : 'border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)]'
                   }`}
                 >
                   {m.content}
@@ -122,7 +122,7 @@ export function GroqAssistant() {
                           setOpen(false);
                           navigate(`/product/${prod.id}`);
                         }}
-                        className="flex w-full items-center gap-2.5 rounded-md border border-[#E2DDD5] bg-[#FFFFFF] p-2 text-start hover:bg-[#EFECE6]"
+                        className="glow-card-hover flex w-full items-center gap-2.5 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] p-2 text-start hover:bg-[var(--color-surface-soft)]"
                       >
                         <SafeImage
                           src={prod.image_url}
@@ -130,10 +130,10 @@ export function GroqAssistant() {
                           className="h-10 w-12 shrink-0 rounded object-cover"
                         />
                         <div className="min-w-0">
-                          <p className="truncate text-[11px] font-medium text-[#141412]">
+                          <p className="truncate text-[11px] font-medium text-[var(--color-text)]">
                             {locale === 'ar' ? prod.name_ar : prod.name_en}
                           </p>
-                          <p className="text-[11px] text-[#8D7242] tabular-nums">
+                          <p className="text-[11px] text-[var(--color-accent)] tabular-nums">
                             {locale === 'ar' ? prod.brand_ar : prod.brand_en} · {formatEGP(prod.price_piastres, locale)}
                           </p>
                         </div>
@@ -143,10 +143,10 @@ export function GroqAssistant() {
                 )}
               </div>
             ))}
-            {loading && <p className="text-xs text-[#5E5952]">{t.assistant.thinking}</p>}
+            {loading && <p className="text-xs text-[var(--color-text-muted)]">{t.assistant.thinking}</p>}
           </div>
 
-          <form onSubmit={sendMessage} className="border-t border-[#E2DDD5] bg-[#FFFFFF] p-3">
+          <form onSubmit={sendMessage} className="border-t border-[var(--color-border)] bg-[var(--color-surface)] p-3">
             <div className="flex items-center gap-2">
               <input
                 type="text"
@@ -154,18 +154,18 @@ export function GroqAssistant() {
                 maxLength={500}
                 onChange={(e) => setInput(e.target.value)}
                 placeholder={t.assistant.placeholder}
-                className="flex-1 rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2 text-xs text-[#141412] focus:border-[#8D7242] focus:outline-none"
+                className="flex-1 rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 text-xs text-[var(--color-text)] focus:border-[var(--color-primary)] focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={loading || !input.trim()}
                 aria-label={t.assistant.send}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[#141412] text-[#FFFFFF] disabled:opacity-40"
+                className="neon-gradient flex h-9 w-9 shrink-0 items-center justify-center rounded-md disabled:opacity-40"
               >
                 <Send className="h-3.5 w-3.5" />
               </button>
             </div>
-            <p className="mt-1.5 text-[10px] text-[#7D766D]">{t.assistant.disclaimer}</p>
+            <p className="mt-1.5 text-[10px] text-[var(--color-text-subtle)]">{t.assistant.disclaimer}</p>
           </form>
         </div>
       )}

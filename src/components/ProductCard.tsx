@@ -47,9 +47,9 @@ export function ProductCard({ product }: ProductCardProps) {
   return (
     <article
       onClick={() => navigate(`/product/${product.id}`)}
-      className="group flex h-full cursor-pointer flex-col transition-transform duration-200 ease-out hover:-translate-y-0.5"
+      className="group glow-card-hover flex h-full cursor-pointer flex-col rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 hover:-translate-y-0.5"
     >
-      <div className="relative aspect-[4/3] w-full overflow-hidden rounded-lg bg-[#EFECE6]">
+      <div className="relative aspect-[4/3] w-full overflow-hidden rounded-lg bg-[var(--color-surface-soft)]">
         <SafeImage
           src={product.image_url}
           alt={name}
@@ -60,16 +60,16 @@ export function ProductCard({ product }: ProductCardProps) {
           type="button"
           onClick={handleWishlist}
           aria-label={wishlisted ? t.product.savedWishlist : t.product.saveWishlist}
-          className="absolute top-3 end-3 flex h-9 w-9 items-center justify-center rounded-full bg-[#FFFFFF]/90 text-[#141412] transition-colors hover:bg-[#FFFFFF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8D7242]"
+          className="absolute top-3 end-3 flex h-9 w-9 items-center justify-center rounded-full border border-[var(--color-border)] bg-[var(--color-surface)]/90 text-[var(--color-text)] transition-colors hover:bg-[var(--color-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
         >
-          <Heart className={`h-4 w-4 ${wishlisted ? 'fill-[#8D7242] text-[#8D7242]' : ''}`} />
+          <Heart className={`h-4 w-4 ${wishlisted ? 'fill-[var(--color-accent)] text-[var(--color-accent)]' : ''}`} />
         </button>
 
         {product.stock > 0 && product.product_type !== 'prescription_lens' && (
           <button
             type="button"
             onClick={handleQuickAdd}
-            className="absolute bottom-3 inset-x-3 flex items-center justify-center gap-1.5 rounded-md bg-[#141412]/90 px-3 py-2 text-xs font-medium text-[#FFFFFF] opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#141412]"
+            className="neon-gradient absolute bottom-3 inset-x-3 flex items-center justify-center gap-1.5 rounded-md px-3 py-2 text-xs font-semibold opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-visible:opacity-100"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>{t.product.quickAdd}</span>
@@ -77,9 +77,9 @@ export function ProductCard({ product }: ProductCardProps) {
         )}
       </div>
 
-      <div className="flex flex-1 flex-col pt-3.5">
-        <div className="flex items-center gap-2 text-xs text-[#5E5952]">
-          <span className={isHouse ? 'font-semibold text-[#8D7242]' : ''}>{brandLabel}</span>
+      <div className="flex flex-1 flex-col pt-3.5 px-1 pb-1">
+        <div className="flex items-center gap-2 text-xs text-[var(--color-text-muted)]">
+          <span className={isHouse ? 'font-semibold text-[var(--color-primary)]' : ''}>{brandLabel}</span>
           {product.polarized && (
             <>
               <span aria-hidden="true">·</span>
@@ -89,26 +89,26 @@ export function ProductCard({ product }: ProductCardProps) {
           {product.stock <= 0 && (
             <>
               <span aria-hidden="true">·</span>
-              <span className="text-[#8B3A2E]">{t.product.outOfStock}</span>
+              <span className="text-[var(--color-danger)]">{t.product.outOfStock}</span>
             </>
           )}
         </div>
 
-        <h3 className="mt-1 text-[15px] font-medium leading-snug text-[#141412] line-clamp-2">
+        <h3 className="mt-1 text-[15px] font-medium leading-snug text-[var(--color-text)] line-clamp-2">
           {name}
         </h3>
 
         <div className="mt-auto flex flex-wrap items-baseline gap-2.5 pt-2 tabular-nums">
-          <span className="text-[15px] font-semibold text-[#141412]">
+          <span className="text-[15px] font-semibold text-[var(--color-accent)]">
             {formatEGP(product.price_piastres, locale)}
           </span>
           {hasDiscount && (
-            <span className="text-xs text-[#7D766D] line-through">
+            <span className="text-xs text-[var(--color-text-subtle)] line-through">
               {formatEGP(Number(product.compare_at_piastres), locale)}
             </span>
           )}
           {hasDiscount && (
-            <span className="text-xs font-medium text-[#4F5642]">
+            <span className="rounded px-1.5 py-0.5 text-[11px] font-semibold bg-[var(--color-accent)]/15 text-[var(--color-accent)]">
               {t.product.save} {formatEGP(Number(product.compare_at_piastres) - product.price_piastres, locale)}
             </span>
           )}

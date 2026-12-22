@@ -58,6 +58,18 @@ const migration0004Sql = fs.readFileSync(
 );
 sqlite.exec(migration0004Sql);
 
+const migration0005Sql = fs.readFileSync(
+  path.resolve(process.cwd(), 'migrations', '0005_theme_settings.sql'),
+  'utf-8'
+);
+sqlite.exec(migration0005Sql);
+
+const migration0006Sql = fs.readFileSync(
+  path.resolve(process.cwd(), 'migrations', '0006_fonts_and_media.sql'),
+  'utf-8'
+);
+sqlite.exec(migration0006Sql);
+
 // Idempotently apply additive columns from migrations/0003_additive_columns.sql
 const additive0003Columns: Array<[string, string, string]> = [
   ['products', 'sku', "TEXT DEFAULT ''"],

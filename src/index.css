@@ -1,45 +1,130 @@
 @import "tailwindcss";
 
-@theme {
-  --color-canvas: #F7F5F2;
-  --color-surface: #FFFFFF;
-  --color-stone-soft: #EFECE6;
-  --color-hairline: #E2DDD5;
-  --color-ink: #141412;
-  --color-ink-muted: #5E5952;
-  --color-gold: #8D7242;
-  --color-olive: #4F5642;
-
-  --font-display: "Cormorant Garamond", Georgia, serif;
-  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
-  --font-arabic: "IBM Plex Sans Arabic", system-ui, -apple-system, sans-serif;
-}
-
 :root {
   color-scheme: light;
-  background-color: #F7F5F2;
-  color: #141412;
+
+  /* Core Theme Variables (updated dynamically by themeEngine.applyTheme) */
+  --color-primary: #C9A227;
+  --color-secondary: #1F2937;
+  --color-accent: #C9A227;
+  --color-bg: #F7F7F5;
+  --color-surface: #FFFFFF;
+  --color-text: #1F2937;
+  --glow-intensity: off;
+  --glow-blur: 0px;
+  --glow-rgb: 201, 162, 39;
+  --accent-rgb: 201, 162, 39;
+
+  /* Derived Semantic Tokens */
+  --color-on-primary: #0B0D12;
+  --color-on-secondary: #FFFFFF;
+  --color-on-accent: #0B0D12;
+  --color-surface-soft: color-mix(in srgb, var(--color-text) 5%, var(--color-bg));
+  --color-surface-alt: color-mix(in srgb, var(--color-text) 9%, var(--color-bg));
+  --color-border: color-mix(in srgb, var(--color-text) 14%, var(--color-bg));
+  --color-text-muted: color-mix(in srgb, var(--color-text) 72%, var(--color-bg));
+  --color-text-subtle: color-mix(in srgb, var(--color-text) 55%, var(--color-bg));
+  --color-header-bg: color-mix(in srgb, var(--color-bg) 92%, transparent);
+  --color-inverse-bg: var(--color-secondary);
+  --color-inverse-text: #F7F7F5;
+  --color-inverse-muted: #C7BFAE;
+  --color-inverse-border: color-mix(in srgb, #FFFFFF 12%, var(--color-secondary));
+  --color-danger: #8B3A2E;
+  --color-danger-bg: #FBF1EF;
+  --color-overlay: rgba(20, 20, 18, 0.42);
+
+  /* Dynamic Font Variables (updated by fontEngine.applyFonts) */
+  --font-heading: "Cairo";
+  --font-body: "Cairo";
+  --font-arabic: "Cairo";
+
+  background-color: var(--color-bg);
+  color: var(--color-text);
+}
+
+@theme inline {
+  --color-canvas: var(--color-bg);
+  --color-surface: var(--color-surface);
+  --color-stone-soft: var(--color-surface-soft);
+  --color-hairline: var(--color-border);
+  --color-ink: var(--color-text);
+  --color-ink-muted: var(--color-text-muted);
+  --color-gold: var(--color-primary);
+  --color-olive: var(--color-accent);
+
+  --font-display: var(--font-heading), "Cormorant Garamond", Georgia, serif;
+  --font-sans: var(--font-body), "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-arabic: var(--font-arabic), "IBM Plex Sans Arabic", system-ui, -apple-system, sans-serif;
 }
 
 html {
   scroll-behavior: smooth;
-  font-family: var(--font-sans);
+  font-family: var(--font-body), var(--font-arabic), system-ui, -apple-system, sans-serif;
+  background-color: var(--color-bg);
+  color: var(--color-text);
 }
 
-html[lang="ar"] {
-  font-family: var(--font-arabic);
+body {
+  font-family: var(--font-body), var(--font-arabic), system-ui, -apple-system, sans-serif;
+  background-color: var(--color-bg);
+  color: var(--color-text);
+  transition: background-color 200ms ease, color 200ms ease;
 }
 
+html[lang="ar"],
+html[lang="ar"] body {
+  font-family: var(--font-arabic), var(--font-body), system-ui, -apple-system, sans-serif;
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: var(--font-heading), var(--font-arabic), system-ui, -apple-system, sans-serif;
+}
+
+html[lang="ar"] h1,
+html[lang="ar"] h2,
+html[lang="ar"] h3,
+html[lang="ar"] h4,
 html[lang="ar"] .font-display {
-  font-family: var(--font-arabic);
-}
-
-.font-display {
-  font-family: var(--font-display);
+  font-family: var(--font-heading), var(--font-arabic), system-ui, -apple-system, sans-serif;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Neon / Fluorescent Glow Utilities */
+.glow-text {
+  text-shadow:
+    0 0 var(--glow-blur) var(--color-primary),
+    0 0 calc(var(--glow-blur) * 2) var(--color-primary);
+}
+
+.glow-border {
+  box-shadow: 0 0 var(--glow-blur) var(--color-primary);
+  border-color: var(--color-primary);
+}
+
+.glow-card {
+  box-shadow:
+    0 0 var(--glow-blur) rgba(var(--glow-rgb), 0.35),
+    inset 0 0 var(--glow-blur) rgba(var(--glow-rgb), 0.08);
+}
+
+.glow-card-hover {
+  transition: box-shadow 220ms ease, border-color 220ms ease, transform 220ms ease;
+}
+
+.glow-card-hover:hover,
+.glow-card-hover:focus-within {
+  box-shadow:
+    0 0 var(--glow-blur) rgba(var(--glow-rgb), 0.35),
+    inset 0 0 var(--glow-blur) rgba(var(--glow-rgb), 0.08);
+  border-color: var(--color-primary);
+}
+
+.neon-gradient {
+  background: linear-gradient(135deg, var(--color-primary), var(--color-secondary));
+  color: var(--color-on-primary);
 }
 
 /* Seamless Infinite Luxury Brand Marquee */
@@ -77,15 +162,6 @@ html[lang="ar"] .font-display {
   animation-play-state: paused;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .ea-marquee-track {
-    animation: none;
-  }
-  .ea-marquee-wrapper {
-    overflow-x: auto;
-  }
-}
-
 /* Smooth fade-in for modals and drawers */
 @keyframes ea-fade-in {
   from {
@@ -100,6 +176,25 @@ html[lang="ar"] .font-display {
   animation: ea-fade-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  body,
+  .glow-card-hover {
+    transition: none;
+  }
+  .ea-marquee-track {
+    animation: none;
+  }
+  .ea-marquee-wrapper {
+    overflow-x: auto;
+  }
+  .ea-fade-in {
+    animation: none;
+  }
+}
+
 /* Thin subtle scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
@@ -109,11 +204,11 @@ html[lang="ar"] .font-display {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #D5CFC5;
+  background: var(--color-border);
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #B9B1A4;
+  background: var(--color-text-subtle);
 }
 
 @media print {

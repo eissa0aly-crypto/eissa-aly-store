@@ -24,7 +24,7 @@ export function cleanText(value: unknown, maxLen = 500): string {
 export function sanitizeImageUrl(raw: unknown): string {
   const url = cleanText(raw, 500);
   if (!url) return '';
-  if (url.startsWith('/src/assets/') || url.startsWith('/assets/') || url.startsWith('/api/v1/media/public/')) {
+  if (url.startsWith('/src/assets/') || url.startsWith('/assets/') || url.startsWith('/api/v1/media/')) {
     return url;
   }
   try {

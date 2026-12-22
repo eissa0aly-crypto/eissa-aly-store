@@ -1,8 +1,11 @@
 import { useStore } from '../context/StoreContext';
 
 export function Footer() {
-  const { locale, t, navigate, settings } = useStore();
+  const { locale, t, navigate, settings, navPages } = useStore();
   const cs = settings.contact_social;
+  const dynamicFooterPages = (navPages || [])
+    .filter((p) => p.show_in_footer)
+    .sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0));
 
   const link = (label: string, href: string) => (
     <li key={href}>
@@ -12,7 +15,7 @@ export function Footer() {
           e.preventDefault();
           navigate(href);
         }}
-        className="text-sm text-[#C7BFAE] transition-colors hover:text-[#FFFFFF]"
+        className="text-sm text-[var(--color-inverse-muted)] transition-colors hover:text-[var(--color-primary)]"
       >
         {label}
       </a>
@@ -33,20 +36,20 @@ export function Footer() {
   const igHref = safeHref(cs?.instagram);
 
   return (
-    <footer className="no-print bg-[#141412] text-[#F7F5F2]">
+    <footer className="no-print border-t border-[var(--color-inverse-border)] bg-[var(--color-inverse-bg)] text-[var(--color-inverse-text)]">
       <div className="mx-auto max-w-[1380px] px-4 py-16 sm:px-6 lg:px-8">
         <div className="grid grid-cols-1 gap-10 md:grid-cols-2 lg:grid-cols-4">
           <div>
-            <p className="font-display text-3xl font-semibold tracking-[0.16em] text-[#FFFFFF]">
+            <p className="font-display text-3xl font-semibold tracking-[0.16em] text-[var(--color-inverse-text)] glow-text">
               {t.brand.name}
             </p>
-            <p className="mt-2 text-[11px] tracking-[0.22em] text-[#A89F91]">{t.brand.descriptor}</p>
-            <p className="mt-4 max-w-xs text-sm leading-relaxed text-[#C7BFAE]">{t.footer.about}</p>
-            <p className="mt-3 text-xs italic text-[#A89F91]">{t.brand.slogan}</p>
+            <p className="mt-2 text-[11px] tracking-[0.22em] text-[var(--color-inverse-muted)]">{t.brand.descriptor}</p>
+            <p className="mt-4 max-w-xs text-sm leading-relaxed text-[var(--color-inverse-muted)]">{t.footer.about}</p>
+            <p className="mt-3 text-xs italic text-[var(--color-inverse-muted)]">{t.brand.slogan}</p>
           </div>
 
           <div>
-            <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#FFFFFF]">
+            <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--color-inverse-text)]">
               {t.footer.collections}
             </h3>
             <ul className="mt-4 space-y-2.5">
@@ -60,7 +63,7 @@ export function Footer() {
           </div>
 
           <div>
-            <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#FFFFFF]">
+            <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--color-inverse-text)]">
               {t.footer.clientCare}
             </h3>
             <ul className="mt-4 space-y-2.5">
@@ -71,14 +74,17 @@ export function Footer() {
               {link(t.pages.privacyTitle, '/privacy-policy')}
               {link(t.pages.termsTitle, '/terms')}
               {link(t.nav.brands, '/brands')}
+              {dynamicFooterPages.map((p) =>
+                link(locale === 'ar' ? p.title_ar || p.title_en : p.title_en || p.title_ar, `/p/${p.slug}`)
+              )}
             </ul>
           </div>
 
           <div>
-            <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#FFFFFF]">
+            <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--color-inverse-text)]">
               {t.footer.contact}
             </h3>
-            <div className="mt-4 space-y-2.5 text-sm text-[#C7BFAE]">
+            <div className="mt-4 space-y-2.5 text-sm text-[var(--color-inverse-muted)]">
               <p>{cs?.email || 'concierge@eissaaly.example'}</p>
               <p dir="ltr" className="tabular-nums">
                 {cs?.phone || '+20 100 000 0000'}
@@ -91,7 +97,7 @@ export function Footer() {
                       href={whatsappHref}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="underline underline-offset-4 hover:text-[#FFFFFF]"
+                      className="underline underline-offset-4 hover:text-[var(--color-primary)]"
                     >
                       WhatsApp
                     </a>
@@ -101,7 +107,7 @@ export function Footer() {
                       href={igHref}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="underline underline-offset-4 hover:text-[#FFFFFF]"
+                      className="underline underline-offset-4 hover:text-[var(--color-primary)]"
                     >
                       Instagram
                     </a>
@@ -111,19 +117,19 @@ export function Footer() {
                       href={fbHref}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="underline underline-offset-4 hover:text-[#FFFFFF]"
+                      className="underline underline-offset-4 hover:text-[var(--color-primary)]"
                     >
                       Facebook
                     </a>
                   )}
                 </div>
               )}
-              <p className="pt-2 text-xs text-[#A89F91]">{t.footer.payments}</p>
+              <p className="pt-2 text-xs text-[var(--color-inverse-muted)]">{t.footer.payments}</p>
             </div>
           </div>
         </div>
 
-        <div className="mt-14 flex flex-col items-start justify-between gap-4 border-t border-[#2A2925] pt-6 text-xs text-[#A89F91] sm:flex-row sm:items-center">
+        <div className="mt-14 flex flex-col items-start justify-between gap-4 border-t border-[var(--color-inverse-border)] pt-6 text-xs text-[var(--color-inverse-muted)] sm:flex-row sm:items-center">
           <p>{t.footer.copyright}</p>
           <a
             href="/admin"
@@ -131,7 +137,7 @@ export function Footer() {
               e.preventDefault();
               navigate('/admin');
             }}
-            className="hover:text-[#FFFFFF]"
+            className="hover:text-[var(--color-primary)]"
           >
             {t.nav.admin}
           </a>

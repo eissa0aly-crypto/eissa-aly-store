@@ -40,15 +40,15 @@ export function CartDrawer() {
 
   return (
     <div className="no-print fixed inset-0 z-50 flex justify-end ea-fade-in">
-      <div className="fixed inset-0 bg-[#141412]/40" onClick={() => setCartOpen(false)} />
-      <aside className="relative z-10 flex h-full w-full max-w-md flex-col bg-[#F7F5F2] text-[#141412]">
-        <div className="flex items-center justify-between border-b border-[#E2DDD5] px-6 py-5">
+      <div className="fixed inset-0 bg-[var(--color-overlay)]" onClick={() => setCartOpen(false)} />
+      <aside className="relative z-10 flex h-full w-full max-w-md flex-col bg-[var(--color-bg)] text-[var(--color-text)]">
+        <div className="flex items-center justify-between border-b border-[var(--color-border)] px-6 py-5">
           <h2 className="font-display text-2xl font-medium">{t.cart.title}</h2>
           <button
             type="button"
             onClick={() => setCartOpen(false)}
             aria-label={t.catalog.close}
-            className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-[#EFECE6]"
+            className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-[var(--color-surface-soft)]"
           >
             <X className="h-5 w-5" />
           </button>
@@ -57,61 +57,61 @@ export function CartDrawer() {
         <div className="flex-1 overflow-y-auto px-6 py-5">
           {cart.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center text-center">
-              <p className="font-display text-xl text-[#141412]">{t.cart.empty}</p>
-              <p className="mt-2 max-w-xs text-sm text-[#5E5952]">{t.cart.emptyHint}</p>
+              <p className="font-display text-xl text-[var(--color-text)]">{t.cart.empty}</p>
+              <p className="mt-2 max-w-xs text-sm text-[var(--color-text-muted)]">{t.cart.emptyHint}</p>
               <button
                 type="button"
                 onClick={() => {
                   setCartOpen(false);
                   navigate('/sunglasses');
                 }}
-                className="mt-6 rounded-md bg-[#141412] px-6 py-2.5 text-sm font-medium text-[#FFFFFF] hover:bg-[#2A2925]"
+                className="mt-6 rounded-md bg-[var(--color-primary)] px-6 py-2.5 text-sm font-medium text-[var(--color-on-primary)] hover:opacity-90"
               >
                 {t.cart.exploreBtn}
               </button>
             </div>
           ) : (
-            <ul className="divide-y divide-[#E2DDD5]">
+            <ul className="divide-y divide-[var(--color-border)]">
               {cart.map((item) => (
                 <li key={item.key} className="flex gap-4 py-4">
                   <SafeImage
                     src={item.imageUrl}
                     alt={locale === 'ar' ? item.nameAr : item.nameEn}
-                    className="h-20 w-24 shrink-0 rounded-md object-cover bg-[#EFECE6]"
+                    className="h-20 w-24 shrink-0 rounded-md object-cover bg-[var(--color-surface-soft)]"
                   />
                   <div className="flex min-w-0 flex-1 flex-col">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="text-[11px] font-medium text-[#8D7242]">
+                        <p className="text-[11px] font-medium text-[var(--color-primary)]">
                           {locale === 'ar' ? item.brandAr : item.brandEn}
                         </p>
-                        <p className="truncate text-sm font-medium text-[#141412]">
+                        <p className="truncate text-sm font-medium text-[var(--color-text)]">
                           {locale === 'ar' ? item.nameAr : item.nameEn}
                         </p>
                         {item.variantLabel && (
-                          <p className="text-xs text-[#5E5952]">{item.variantLabel}</p>
+                          <p className="text-xs text-[var(--color-text-muted)]">{item.variantLabel}</p>
                         )}
                         {item.prescription && (
-                          <p className="mt-0.5 text-[11px] text-[#4F5642]">{t.cart.rxAttached}</p>
+                          <p className="mt-0.5 text-[11px] text-[var(--color-accent)]">{t.cart.rxAttached}</p>
                         )}
                       </div>
                       <button
                         type="button"
                         onClick={() => removeFromCart(item.key)}
                         aria-label={t.cart.remove}
-                        className="text-[#7D766D] hover:text-[#8B3A2E]"
+                        className="text-[var(--color-text-subtle)] hover:text-[var(--color-danger)]"
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>
                     </div>
 
                     <div className="mt-auto flex items-center justify-between pt-3">
-                      <div className="flex items-center rounded border border-[#E2DDD5] bg-[#FFFFFF]">
+                      <div className="flex items-center rounded border border-[var(--color-border)] bg-[var(--color-surface)]">
                         <button
                           type="button"
                           onClick={() => updateCartQty(item.key, item.quantity - 1)}
                           aria-label="Decrease quantity"
-                          className="flex h-7 w-7 items-center justify-center hover:bg-[#EFECE6]"
+                          className="flex h-7 w-7 items-center justify-center hover:bg-[var(--color-surface-soft)]"
                         >
                           <Minus className="h-3 w-3" />
                         </button>
@@ -120,7 +120,7 @@ export function CartDrawer() {
                           type="button"
                           onClick={() => updateCartQty(item.key, item.quantity + 1)}
                           aria-label="Increase quantity"
-                          className="flex h-7 w-7 items-center justify-center hover:bg-[#EFECE6]"
+                          className="flex h-7 w-7 items-center justify-center hover:bg-[var(--color-surface-soft)]"
                         >
                           <Plus className="h-3 w-3" />
                         </button>
@@ -137,20 +137,20 @@ export function CartDrawer() {
         </div>
 
         {cart.length > 0 && (
-          <div className="border-t border-[#E2DDD5] bg-[#FFFFFF] px-6 py-5">
-            <p className="mb-3 text-xs text-[#5E5952]">{t.cart.freeShippingHint}</p>
+          <div className="border-t border-[var(--color-border)] bg-[var(--color-surface)] px-6 py-5">
+            <p className="mb-3 text-xs text-[var(--color-text-muted)]">{t.cart.freeShippingHint}</p>
             <div className="space-y-1.5 text-sm">
               <div className="flex justify-between">
-                <span className="text-[#5E5952]">{t.cart.subtotal}</span>
+                <span className="text-[var(--color-text-muted)]">{t.cart.subtotal}</span>
                 <span className="tabular-nums font-medium">{formatEGP(cartSubtotalPiastres, locale)}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[#5E5952]">{t.cart.shipping}</span>
+                <span className="text-[var(--color-text-muted)]">{t.cart.shipping}</span>
                 <span className="tabular-nums">
                   {estimatedShipping === 0 ? t.cart.free : formatEGP(estimatedShipping, locale)}
                 </span>
               </div>
-              <div className="flex justify-between border-t border-[#E2DDD5] pt-2 text-base font-semibold">
+              <div className="flex justify-between border-t border-[var(--color-border)] pt-2 text-base font-semibold">
                 <span>{t.cart.total}</span>
                 <span className="tabular-nums">{formatEGP(totalPiastres, locale)}</span>
               </div>
@@ -162,7 +162,7 @@ export function CartDrawer() {
                   setCartOpen(false);
                   navigate('/checkout');
                 }}
-                className="w-full rounded-md bg-[#141412] py-3 text-sm font-medium text-[#FFFFFF] transition-colors hover:bg-[#2A2925]"
+                className="w-full rounded-md bg-[var(--color-primary)] py-3 text-sm font-medium text-[var(--color-on-primary)] transition-colors hover:opacity-90"
               >
                 {t.cart.checkoutBtn}
               </button>
@@ -172,7 +172,7 @@ export function CartDrawer() {
                   setCartOpen(false);
                   navigate('/cart');
                 }}
-                className="w-full rounded-md border border-[#E2DDD5] py-2.5 text-xs font-medium text-[#141412] transition-colors hover:bg-[#EFECE6]"
+                className="w-full rounded-md border border-[var(--color-border)] py-2.5 text-xs font-medium text-[var(--color-text)] transition-colors hover:bg-[var(--color-surface-soft)]"
               >
                 {t.cart.viewFullBag}
               </button>

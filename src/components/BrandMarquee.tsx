@@ -44,18 +44,18 @@ export function BrandMarquee() {
             key={`${keyPrefix}-${brand.slug}`}
             type="button"
             onClick={() => navigate(`/brands/${brand.slug}`)}
-            className="group flex shrink-0 items-center gap-8 px-6 sm:px-8 py-4 transition-opacity hover:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#8D7242]"
+            className="group flex shrink-0 items-center gap-8 px-6 sm:px-8 py-4 transition-opacity hover:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-primary)]"
           >
             <span
               className={
                 isHouse
-                  ? 'font-display text-lg sm:text-xl font-semibold tracking-[0.18em] text-[#141412] border-b border-[#8D7242] pb-0.5 whitespace-nowrap'
-                  : 'text-[13px] sm:text-sm font-medium tracking-[0.22em] text-[#5E5952] group-hover:text-[#141412] transition-colors whitespace-nowrap'
+                  ? 'font-display text-lg sm:text-xl font-semibold tracking-[0.18em] text-[var(--color-text)] border-b border-[var(--color-primary)] pb-0.5 whitespace-nowrap glow-text'
+                  : 'text-[13px] sm:text-sm font-medium tracking-[0.22em] text-[var(--color-text-muted)] group-hover:text-[var(--color-primary)] transition-colors whitespace-nowrap'
               }
             >
               {displayName}
             </span>
-            <span className="h-1 w-1 rounded-full bg-[#C7BFAE]" aria-hidden="true" />
+            <span className="h-1 w-1 rounded-full bg-[var(--color-border)]" aria-hidden="true" />
           </button>
         );
       })}
@@ -65,7 +65,7 @@ export function BrandMarquee() {
   return (
     <section
       aria-label={t.marquee.label}
-      className="ea-marquee-wrapper relative w-full overflow-hidden border-y border-[#E2DDD5] bg-[#FFFFFF]"
+      className="ea-marquee-wrapper relative w-full overflow-hidden border-y border-[var(--color-border)] bg-[var(--color-surface)]"
     >
       <div className="ea-marquee-track">
         {renderGroup('main')}

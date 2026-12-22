@@ -70,12 +70,12 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
     return (
       <div className="mx-auto max-w-[1380px] px-4 py-14 sm:px-6 lg:px-8">
         <div className="grid grid-cols-1 gap-10 lg:grid-cols-2">
-          <div className="aspect-[4/3] animate-pulse rounded-xl bg-[#E9E4DC]" />
+          <div className="aspect-[4/3] animate-pulse rounded-xl bg-[var(--color-surface-alt)]" />
           <div className="space-y-4">
-            <div className="h-4 w-28 animate-pulse rounded bg-[#E9E4DC]" />
-            <div className="h-10 w-3/4 animate-pulse rounded bg-[#E9E4DC]" />
-            <div className="h-6 w-24 animate-pulse rounded bg-[#E9E4DC]" />
-            <div className="h-24 w-full animate-pulse rounded bg-[#E9E4DC]" />
+            <div className="h-4 w-28 animate-pulse rounded bg-[var(--color-surface-alt)]" />
+            <div className="h-10 w-3/4 animate-pulse rounded bg-[var(--color-surface-alt)]" />
+            <div className="h-6 w-24 animate-pulse rounded bg-[var(--color-surface-alt)]" />
+            <div className="h-24 w-full animate-pulse rounded bg-[var(--color-surface-alt)]" />
           </div>
         </div>
       </div>
@@ -85,12 +85,12 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
   if (error || !product) {
     return (
       <div className="mx-auto max-w-2xl px-4 py-24 text-center">
-        <h1 className="font-display text-4xl text-[#141412]">{t.pages.notFoundTitle}</h1>
-        <p className="mt-3 text-sm text-[#5E5952]">{t.pages.notFoundDesc}</p>
+        <h1 className="font-display text-4xl text-[var(--color-text)]">{t.pages.notFoundTitle}</h1>
+        <p className="mt-3 text-sm text-[var(--color-text-muted)]">{t.pages.notFoundDesc}</p>
         <button
           type="button"
           onClick={() => navigate('/sunglasses')}
-          className="mt-6 rounded-md bg-[#141412] px-6 py-3 text-sm font-medium text-[#FFFFFF]"
+          className="mt-6 rounded-md bg-[var(--color-primary)] px-6 py-3 text-sm font-medium text-[var(--color-on-primary)]"
         >
           {t.product.backToCatalog}
         </button>
@@ -159,7 +159,7 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
       <button
         type="button"
         onClick={() => navigate(product.category_slug ? `/${product.category_slug}` : '/sunglasses')}
-        className="mb-8 inline-flex items-center gap-2 text-xs font-medium text-[#5E5952] hover:text-[#141412]"
+        className="mb-8 inline-flex items-center gap-2 text-xs font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
       >
         <BackArrow className="h-3.5 w-3.5" />
         <span>{t.product.backToCatalog}</span>
@@ -168,7 +168,7 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
       <div className="grid grid-cols-1 gap-10 lg:grid-cols-12">
         {/* Sticky Gallery */}
         <div className="lg:col-span-7">
-          <div className="overflow-hidden rounded-xl bg-[#EFECE6]">
+          <div className="overflow-hidden rounded-xl bg-[var(--color-surface-soft)]">
             <SafeImage
               src={activeImage || product.image_url}
               alt={name}
@@ -184,7 +184,7 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
                   type="button"
                   onClick={() => setActiveImage(img)}
                   className={`h-20 w-24 shrink-0 overflow-hidden rounded-md border transition-colors ${
-                    activeImage === img ? 'border-[#141412]' : 'border-[#E2DDD5]'
+                    activeImage === img ? 'border-[var(--color-primary)]' : 'border-[var(--color-border)]'
                   }`}
                 >
                   <SafeImage src={img} alt={`${name} ${i + 1}`} className="h-full w-full object-cover" />
@@ -200,42 +200,42 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
             <button
               type="button"
               onClick={() => navigate(`/brands/${product.brand_slug}`)}
-              className={`hover:underline ${isHouse ? 'font-semibold text-[#8D7242]' : 'text-[#5E5952]'}`}
+              className={`hover:underline ${isHouse ? 'font-semibold text-[var(--color-primary)]' : 'text-[var(--color-text-muted)]'}`}
             >
               {brandName}
             </button>
             {isHouse && (
               <>
-                <span aria-hidden="true" className="text-[#C7BFAE]">·</span>
-                <span className="text-[#5E5952]">{t.product.houseTag}</span>
+                <span aria-hidden="true" className="text-[var(--color-inverse-muted)]">·</span>
+                <span className="text-[var(--color-text-muted)]">{t.product.houseTag}</span>
               </>
             )}
           </div>
 
-          <h1 className="font-display mt-2 text-3xl sm:text-4xl font-medium text-[#141412]">
+          <h1 className="font-display mt-2 text-3xl sm:text-4xl font-medium text-[var(--color-text)]">
             {name}
           </h1>
 
           <div className="mt-4 flex items-baseline gap-3 tabular-nums">
-            <span className="text-2xl font-semibold text-[#141412]">
+            <span className="text-2xl font-semibold text-[var(--color-text)]">
               {formatEGP(displayPricePiastres, locale)}
             </span>
             {product.compare_at_piastres !== null && product.compare_at_piastres > displayPricePiastres && (
-              <span className="text-base text-[#7D766D] line-through">
+              <span className="text-base text-[var(--color-text-subtle)] line-through">
                 {formatEGP(Number(product.compare_at_piastres), locale)}
               </span>
             )}
-            <span className={`ms-auto text-xs font-medium ${availableStock <= 0 ? 'text-[#8B3A2E]' : 'text-[#4F5642]'}`}>
+            <span className={`ms-auto text-xs font-medium ${availableStock <= 0 ? 'text-[var(--color-danger)]' : 'text-[var(--color-accent)]'}`}>
               {stockLabel}
             </span>
           </div>
 
-          <p className="mt-5 text-sm leading-relaxed text-[#4A4640]">{description}</p>
+          <p className="mt-5 text-sm leading-relaxed text-[var(--color-text-muted)]">{description}</p>
 
           {/* Variants */}
           {variants.length > 0 && (
             <div className="mt-6">
-              <p className="text-xs font-semibold tracking-wider text-[#141412] uppercase">
+              <p className="text-xs font-semibold tracking-wider text-[var(--color-text)] uppercase">
                 {t.product.color} / {t.product.size}
               </p>
               <div className="mt-2.5 flex flex-wrap gap-2">
@@ -246,8 +246,8 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
                     onClick={() => setSelectedVariant(v)}
                     className={`rounded-md border px-3.5 py-2 text-xs font-medium transition-colors ${
                       selectedVariant?.id === v.id
-                        ? 'border-[#141412] bg-[#141412] text-[#FFFFFF]'
-                        : 'border-[#E2DDD5] bg-[#FFFFFF] text-[#141412] hover:border-[#8D7242]'
+                        ? 'border-[var(--color-primary)] bg-[var(--color-primary)] text-[var(--color-on-primary)]'
+                        : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] hover:border-[var(--color-primary)]'
                     }`}
                   >
                     {v.color}
@@ -259,31 +259,31 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
 
           {/* Contact Lens Optional Parameters */}
           {product.product_type === 'contact_lens' && (
-            <div className="mt-6 rounded-lg border border-[#E2DDD5] bg-[#FFFFFF] p-4 space-y-3">
-              <p className="flex items-start gap-2 text-xs text-[#5C4C2E]">
-                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#8D7242]" />
+            <div className="mt-6 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4 space-y-3">
+              <p className="flex items-start gap-2 text-xs text-[var(--color-text-muted)]">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-primary)]" />
                 <span>{t.product.contactNotice}</span>
               </p>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block text-[11px] font-medium text-[#5E5952]">Power (PWR)</label>
+                  <label className="mb-1 block text-[11px] font-medium text-[var(--color-text-muted)]">Power (PWR)</label>
                   <input
                     type="text"
                     value={clPower}
                     onChange={(e) => setClPower(e.target.value)}
                     placeholder="e.g. -2.00"
-                    className="w-full rounded border border-[#E2DDD5] px-2.5 py-1.5 text-xs tabular-nums"
+                    className="w-full rounded border border-[var(--color-border)] px-2.5 py-1.5 text-xs tabular-nums"
                   />
                 </div>
                 {product.lens_type.toLowerCase().includes('colored') && (
                   <div>
-                    <label className="mb-1 block text-[11px] font-medium text-[#5E5952]">{t.product.color}</label>
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--color-text-muted)]">{t.product.color}</label>
                     <input
                       type="text"
                       value={clColor}
                       onChange={(e) => setClColor(e.target.value)}
                       placeholder={product.frame_color}
-                      className="w-full rounded border border-[#E2DDD5] px-2.5 py-1.5 text-xs"
+                      className="w-full rounded border border-[var(--color-border)] px-2.5 py-1.5 text-xs"
                     />
                   </div>
                 )}
@@ -294,11 +294,11 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
           {/* Quantity + CTAs */}
           <div className="mt-7 space-y-3">
             <div className="flex items-center gap-3">
-              <div className="flex items-center rounded-md border border-[#E2DDD5] bg-[#FFFFFF]">
+              <div className="flex items-center rounded-md border border-[var(--color-border)] bg-[var(--color-surface)]">
                 <button
                   type="button"
                   onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                  className="flex h-11 w-10 items-center justify-center hover:bg-[#EFECE6]"
+                  className="flex h-11 w-10 items-center justify-center hover:bg-[var(--color-surface-soft)]"
                 >
                   <Minus className="h-3.5 w-3.5" />
                 </button>
@@ -306,7 +306,7 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
                 <button
                   type="button"
                   onClick={() => setQuantity((q) => Math.min(Math.max(1, availableStock), q + 1))}
-                  className="flex h-11 w-10 items-center justify-center hover:bg-[#EFECE6]"
+                  className="flex h-11 w-10 items-center justify-center hover:bg-[var(--color-surface-soft)]"
                 >
                   <Plus className="h-3.5 w-3.5" />
                 </button>
@@ -316,7 +316,7 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
                 type="button"
                 disabled={availableStock <= 0}
                 onClick={() => handleAdd(null)}
-                className="h-11 flex-1 rounded-md bg-[#141412] px-6 text-sm font-medium text-[#FFFFFF] transition-colors hover:bg-[#2A2925] disabled:opacity-40"
+                className="h-11 flex-1 rounded-md bg-[var(--color-primary)] px-6 text-sm font-medium text-[var(--color-on-primary)] transition-colors hover:opacity-90 disabled:opacity-40"
               >
                 {availableStock <= 0 ? t.product.outOfStock : t.product.addToBag}
               </button>
@@ -326,9 +326,9 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
               <button
                 type="button"
                 onClick={() => setRxOpen(true)}
-                className="flex h-11 w-full items-center justify-center gap-2 rounded-md border border-[#8D7242] bg-[#FBF8F1] px-5 text-sm font-medium text-[#141412] transition-colors hover:bg-[#EFECE6]"
+                className="flex h-11 w-full items-center justify-center gap-2 rounded-md border border-[var(--color-primary)] bg-[var(--color-surface-soft)] px-5 text-sm font-medium text-[var(--color-text)] transition-colors hover:bg-[var(--color-surface-soft)]"
               >
-                <Glasses className="h-4 w-4 text-[#8D7242]" />
+                <Glasses className="h-4 w-4 text-[var(--color-primary)]" />
                 <span>{t.product.addRxLenses}</span>
               </button>
             )}
@@ -337,15 +337,15 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
               <button
                 type="button"
                 onClick={() => toggleWishlist(product)}
-                className="flex h-10 flex-1 items-center justify-center gap-2 rounded-md border border-[#E2DDD5] bg-[#FFFFFF] text-xs font-medium text-[#141412] hover:bg-[#EFECE6]"
+                className="flex h-10 flex-1 items-center justify-center gap-2 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-soft)]"
               >
-                <Heart className={`h-4 w-4 ${wishlisted ? 'fill-[#8D7242] text-[#8D7242]' : ''}`} />
+                <Heart className={`h-4 w-4 ${wishlisted ? 'fill-[var(--color-accent)] text-[var(--color-primary)]' : ''}`} />
                 <span>{wishlisted ? t.product.savedWishlist : t.product.saveWishlist}</span>
               </button>
               <button
                 type="button"
                 onClick={handleShare}
-                className="flex h-10 items-center justify-center gap-2 rounded-md border border-[#E2DDD5] bg-[#FFFFFF] px-4 text-xs font-medium text-[#141412] hover:bg-[#EFECE6]"
+                className="flex h-10 items-center justify-center gap-2 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-4 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-soft)]"
               >
                 <Share2 className="h-4 w-4" />
                 <span>{t.product.share}</span>
@@ -354,54 +354,54 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
           </div>
 
           {(product.product_type === 'prescription_lens' || product.product_type === 'optical_frame') && (
-            <p className="mt-4 text-xs leading-relaxed text-[#5E5952]">{t.product.rxNotice}</p>
+            <p className="mt-4 text-xs leading-relaxed text-[var(--color-text-muted)]">{t.product.rxNotice}</p>
           )}
 
           {/* Specifications Table */}
-          <div className="mt-8 border-t border-[#E2DDD5] pt-6">
-            <h2 className="text-xs font-semibold tracking-[0.16em] text-[#141412] uppercase">
+          <div className="mt-8 border-t border-[var(--color-border)] pt-6">
+            <h2 className="text-xs font-semibold tracking-[0.16em] text-[var(--color-text)] uppercase">
               {t.product.specifications}
             </h2>
-            <dl className="mt-4 divide-y divide-[#E2DDD5] text-xs">
+            <dl className="mt-4 divide-y divide-[var(--color-border)] text-xs">
               {product.frame_shape && (
                 <div className="flex justify-between py-2.5">
-                  <dt className="text-[#5E5952]">{t.product.frameShape}</dt>
+                  <dt className="text-[var(--color-text-muted)]">{t.product.frameShape}</dt>
                   <dd className="font-medium capitalize">{product.frame_shape}</dd>
                 </div>
               )}
               {product.frame_material && (
                 <div className="flex justify-between py-2.5">
-                  <dt className="text-[#5E5952]">{t.product.frameMaterial}</dt>
+                  <dt className="text-[var(--color-text-muted)]">{t.product.frameMaterial}</dt>
                   <dd className="font-medium capitalize">{product.frame_material}</dd>
                 </div>
               )}
               {product.frame_size && (
                 <div className="flex justify-between py-2.5">
-                  <dt className="text-[#5E5952]">{t.product.frameSize}</dt>
+                  <dt className="text-[var(--color-text-muted)]">{t.product.frameSize}</dt>
                   <dd className="font-medium tabular-nums">{product.frame_size}</dd>
                 </div>
               )}
               {product.lens_color && (
                 <div className="flex justify-between py-2.5">
-                  <dt className="text-[#5E5952]">{t.product.lensColor}</dt>
+                  <dt className="text-[var(--color-text-muted)]">{t.product.lensColor}</dt>
                   <dd className="font-medium">{product.lens_color}</dd>
                 </div>
               )}
               {product.uv_protection && (
                 <div className="flex justify-between py-2.5">
-                  <dt className="text-[#5E5952]">{t.product.uvProtection}</dt>
+                  <dt className="text-[var(--color-text-muted)]">{t.product.uvProtection}</dt>
                   <dd className="font-medium">{product.uv_protection}</dd>
                 </div>
               )}
               {product.product_type === 'sunglasses' && (
                 <div className="flex justify-between py-2.5">
-                  <dt className="text-[#5E5952]">{t.product.polarized}</dt>
+                  <dt className="text-[var(--color-text-muted)]">{t.product.polarized}</dt>
                   <dd className="font-medium">{product.polarized ? t.product.yes : t.product.no}</dd>
                 </div>
               )}
               {product.lens_type && (
                 <div className="flex justify-between py-2.5">
-                  <dt className="text-[#5E5952]">{t.product.lensType}</dt>
+                  <dt className="text-[var(--color-text-muted)]">{t.product.lensType}</dt>
                   <dd className="font-medium">{product.lens_type}</dd>
                 </div>
               )}
@@ -409,7 +409,7 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
                 if (typeof v === 'object' || k === 'rxReady') return null;
                 return (
                   <div key={k} className="flex justify-between py-2.5">
-                    <dt className="capitalize text-[#5E5952]">{k.replace(/([A-Z])/g, ' $1')}</dt>
+                    <dt className="capitalize text-[var(--color-text-muted)]">{k.replace(/([A-Z])/g, ' $1')}</dt>
                     <dd className="font-medium tabular-nums">{String(v)}</dd>
                   </div>
                 );
@@ -421,8 +421,8 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
 
       {/* Related Products */}
       {related.length > 0 && (
-        <section className="mt-20 border-t border-[#E2DDD5] pt-12">
-          <h2 className="font-display text-3xl font-medium text-[#141412]">{t.product.related}</h2>
+        <section className="mt-20 border-t border-[var(--color-border)] pt-12">
+          <h2 className="font-display text-3xl font-medium text-[var(--color-text)]">{t.product.related}</h2>
           <div className="mt-8 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
             {related.map((item) => (
               <ProductCard key={item.id} product={item} />
@@ -433,8 +433,8 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
 
       {/* Recently Viewed */}
       {recentlyViewed.filter((p) => p.id !== product.id).length > 0 && (
-        <section className="mt-16 border-t border-[#E2DDD5] pt-12">
-          <h2 className="font-display text-2xl font-medium text-[#141412]">{t.product.recentlyViewed}</h2>
+        <section className="mt-16 border-t border-[var(--color-border)] pt-12">
+          <h2 className="font-display text-2xl font-medium text-[var(--color-text)]">{t.product.recentlyViewed}</h2>
           <div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
             {recentlyViewed
               .filter((p) => p.id !== product.id)

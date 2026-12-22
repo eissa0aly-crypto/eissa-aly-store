@@ -138,34 +138,34 @@ export function PrescriptionWizard({ frame, selectedVariant, onClose, onComplete
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#141412]/55 p-4 ea-fade-in">
-      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl bg-[#F7F5F2] text-[#141412] shadow-2xl">
-        <div className="flex items-start justify-between border-b border-[#E2DDD5] bg-[#FFFFFF] px-6 py-5">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--color-primary)]/55 p-4 ea-fade-in">
+      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl bg-[var(--color-bg)] text-[var(--color-text)] shadow-2xl">
+        <div className="flex items-start justify-between border-b border-[var(--color-border)] bg-[var(--color-surface)] px-6 py-5">
           <div>
             <h2 className="font-display text-2xl font-medium">{t.rx.title}</h2>
-            <p className="mt-1 text-xs text-[#5E5952]">
+            <p className="mt-1 text-xs text-[var(--color-text-muted)]">
               {t.rx.step} {step} {t.rx.of} 7 — {t.rx.steps[step - 1]}
             </p>
           </div>
-          <button type="button" onClick={onClose} className="p-1.5 text-[#5E5952] hover:text-[#141412]">
+          <button type="button" onClick={onClose} className="p-1.5 text-[var(--color-text-muted)] hover:text-[var(--color-text)]">
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="flex gap-1 bg-[#EFECE6] px-6 py-2">
+        <div className="flex gap-1 bg-[var(--color-surface-soft)] px-6 py-2">
           {Array.from({ length: 7 }).map((_, idx) => (
             <div
               key={idx}
               className={`h-1 flex-1 rounded-full transition-colors ${
-                idx + 1 <= step ? 'bg-[#8D7242]' : 'bg-[#D6D0C5]'
+                idx + 1 <= step ? 'bg-[var(--color-accent)]' : 'bg-[var(--color-border)]'
               }`}
             />
           ))}
         </div>
 
         <div className="flex-1 overflow-y-auto px-6 py-6">
-          <div className="mb-5 flex items-start gap-2.5 rounded-lg border border-[#D8C9AB] bg-[#FBF8F1] p-3 text-xs leading-relaxed text-[#5C4C2E]">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#8D7242]" />
+          <div className="mb-5 flex items-start gap-2.5 rounded-lg border border-[var(--color-primary)] bg-[var(--color-surface-soft)] p-3 text-xs leading-relaxed text-[var(--color-text-muted)]">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-primary)]" />
             <span>{t.rx.disclaimer}</span>
           </div>
 
@@ -179,13 +179,13 @@ export function PrescriptionWizard({ frame, selectedVariant, onClose, onComplete
                   onClick={() => setLensType(opt.id)}
                   className={`flex w-full items-center justify-between rounded-lg border p-4 text-start transition-colors ${
                     lensType === opt.id
-                      ? 'border-[#141412] bg-[#FFFFFF]'
-                      : 'border-[#E2DDD5] bg-[#FFFFFF]/60 hover:border-[#8D7242]'
+                      ? 'border-[var(--color-primary)] bg-[var(--color-surface)]'
+                      : 'border-[var(--color-border)] bg-[var(--color-surface)]/60 hover:border-[var(--color-primary)]'
                   }`}
                 >
                   <div>
                     <p className="text-sm font-medium">{locale === 'ar' ? opt.labelAr : opt.labelEn}</p>
-                    <p className="mt-0.5 text-xs text-[#5E5952]">{locale === 'ar' ? opt.descAr : opt.descEn}</p>
+                    <p className="mt-0.5 text-xs text-[var(--color-text-muted)]">{locale === 'ar' ? opt.descAr : opt.descEn}</p>
                   </div>
                   <span className="text-sm font-semibold tabular-nums">+{formatEGP(opt.feePiastres, locale)}</span>
                 </button>
@@ -202,11 +202,11 @@ export function PrescriptionWizard({ frame, selectedVariant, onClose, onComplete
                   type="button"
                   onClick={() => setMaterialIndex(idxOpt.id)}
                   className={`flex w-full items-center justify-between rounded-lg border p-4 text-start ${
-                    materialIndex === idxOpt.id ? 'border-[#141412] bg-[#FFFFFF]' : 'border-[#E2DDD5] bg-[#FFFFFF]/60'
+                    materialIndex === idxOpt.id ? 'border-[var(--color-primary)] bg-[var(--color-surface)]' : 'border-[var(--color-border)] bg-[var(--color-surface)]/60'
                   }`}
                 >
                   <span className="text-sm font-medium">{locale === 'ar' ? idxOpt.labelAr : idxOpt.labelEn}</span>
-                  {materialIndex === idxOpt.id && <Check className="h-4 w-4 text-[#8D7242]" />}
+                  {materialIndex === idxOpt.id && <Check className="h-4 w-4 text-[var(--color-primary)]" />}
                 </button>
               ))}
             </div>
@@ -221,7 +221,7 @@ export function PrescriptionWizard({ frame, selectedVariant, onClose, onComplete
                   <label
                     key={c.id}
                     className={`flex cursor-pointer items-center justify-between rounded-lg border p-4 ${
-                      active ? 'border-[#141412] bg-[#FFFFFF]' : 'border-[#E2DDD5] bg-[#FFFFFF]/60'
+                      active ? 'border-[var(--color-primary)] bg-[var(--color-surface)]' : 'border-[var(--color-border)] bg-[var(--color-surface)]/60'
                     }`}
                   >
                     <span className="text-sm font-medium">{locale === 'ar' ? c.labelAr : c.labelEn}</span>
@@ -229,7 +229,7 @@ export function PrescriptionWizard({ frame, selectedVariant, onClose, onComplete
                       type="checkbox"
                       checked={active}
                       onChange={() => toggleCoating(c.id)}
-                      className="h-4 w-4 accent-[#141412]"
+                      className="h-4 w-4 accent-[var(--color-primary)]"
                     />
                   </label>
                 );
@@ -241,7 +241,7 @@ export function PrescriptionWizard({ frame, selectedVariant, onClose, onComplete
             <div className="space-y-4">
               <h3 className="text-sm font-semibold">{t.rx.enterRx}</h3>
 
-              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[#D8C9AB] bg-[#FFFFFF] p-3.5 text-xs leading-relaxed text-[#141412]">
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[var(--color-primary)] bg-[var(--color-surface)] p-3.5 text-xs leading-relaxed text-[var(--color-text)]">
                 <input
                   type="checkbox"
                   checked={consent}
@@ -249,7 +249,7 @@ export function PrescriptionWizard({ frame, selectedVariant, onClose, onComplete
                     setConsent(e.target.checked);
                     setError('');
                   }}
-                  className="mt-0.5 h-4 w-4 shrink-0 accent-[#141412]"
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-primary)]"
                 />
                 <span>{t.rx.consentLabel}</span>
               </label>
@@ -269,8 +269,8 @@ export function PrescriptionWizard({ frame, selectedVariant, onClose, onComplete
                     }}
                     className={`rounded-md border px-3 py-2 text-xs font-medium ${
                       method === m.id
-                        ? 'border-[#141412] bg-[#141412] text-[#FFFFFF]'
-                        : 'border-[#E2DDD5] bg-[#FFFFFF] text-[#4A4640]'
+                        ? 'border-[var(--color-primary)] bg-[var(--color-primary)] text-[var(--color-on-primary)]'
+                        : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)]'
                     }`}
                   >
                     {m.label}
@@ -279,27 +279,27 @@ export function PrescriptionWizard({ frame, selectedVariant, onClose, onComplete
               </div>
 
               {method === 'manual' && (
-                <div className="space-y-4 rounded-lg border border-[#E2DDD5] bg-[#FFFFFF] p-4">
+                <div className="space-y-4 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
                   {[
                     { label: t.rx.odLabel, state: od, setter: setOd },
                     { label: t.rx.osLabel, state: os, setter: setOs },
                   ].map((eye) => (
                     <div key={eye.label}>
-                      <p className="mb-2 text-xs font-semibold text-[#141412]">{eye.label}</p>
+                      <p className="mb-2 text-xs font-semibold text-[var(--color-text)]">{eye.label}</p>
                       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                         <input
                           type="text"
                           placeholder={`${t.rx.sph} (e.g. -1.50)`}
                           value={eye.state.sph}
                           onChange={(e) => eye.setter({ ...eye.state, sph: e.target.value })}
-                          className="rounded border border-[#E2DDD5] px-2.5 py-2 text-xs tabular-nums"
+                          className="rounded border border-[var(--color-border)] px-2.5 py-2 text-xs tabular-nums"
                         />
                         <input
                           type="text"
                           placeholder={t.rx.cyl}
                           value={eye.state.cyl}
                           onChange={(e) => eye.setter({ ...eye.state, cyl: e.target.value })}
-                          className="rounded border border-[#E2DDD5] px-2.5 py-2 text-xs tabular-nums"
+                          className="rounded border border-[var(--color-border)] px-2.5 py-2 text-xs tabular-nums"
                         />
                         <input
                           type="number"
@@ -308,37 +308,37 @@ export function PrescriptionWizard({ frame, selectedVariant, onClose, onComplete
                           placeholder={t.rx.axis}
                           value={eye.state.axis}
                           onChange={(e) => eye.setter({ ...eye.state, axis: e.target.value })}
-                          className="rounded border border-[#E2DDD5] px-2.5 py-2 text-xs tabular-nums"
+                          className="rounded border border-[var(--color-border)] px-2.5 py-2 text-xs tabular-nums"
                         />
                         <input
                           type="text"
                           placeholder={t.rx.add}
                           value={eye.state.add}
                           onChange={(e) => eye.setter({ ...eye.state, add: e.target.value })}
-                          className="rounded border border-[#E2DDD5] px-2.5 py-2 text-xs tabular-nums"
+                          className="rounded border border-[var(--color-border)] px-2.5 py-2 text-xs tabular-nums"
                         />
                       </div>
                     </div>
                   ))}
                   <div className="max-w-[220px]">
-                    <label className="mb-1 block text-xs font-medium text-[#5E5952]">{t.rx.pd}</label>
+                    <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">{t.rx.pd}</label>
                     <input
                       type="text"
                       placeholder="e.g. 62"
                       value={pd}
                       onChange={(e) => setPd(e.target.value)}
-                      className="w-full rounded border border-[#E2DDD5] px-2.5 py-2 text-xs tabular-nums"
+                      className="w-full rounded border border-[var(--color-border)] px-2.5 py-2 text-xs tabular-nums"
                     />
                   </div>
                 </div>
               )}
 
               {method === 'upload' && (
-                <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-[#8D7242] bg-[#FFFFFF] p-8 text-center">
-                  <Upload className="h-6 w-6 text-[#8D7242]" />
-                  <p className="mt-2 text-xs text-[#4A4640]">{uploading ? t.rx.uploading : t.rx.uploadHint}</p>
+                <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-[var(--color-primary)] bg-[var(--color-surface)] p-8 text-center">
+                  <Upload className="h-6 w-6 text-[var(--color-primary)]" />
+                  <p className="mt-2 text-xs text-[var(--color-text-muted)]">{uploading ? t.rx.uploading : t.rx.uploadHint}</p>
                   {uploadId && (
-                    <p className="mt-2 text-xs font-semibold text-[#4F5642]">
+                    <p className="mt-2 text-xs font-semibold text-[var(--color-accent)]">
                       {t.rx.uploadSuccess} ({uploadedFileName})
                     </p>
                   )}
@@ -353,12 +353,12 @@ export function PrescriptionWizard({ frame, selectedVariant, onClose, onComplete
               )}
 
               {method === 'later' && (
-                <p className="rounded-lg border border-[#E2DDD5] bg-[#FFFFFF] p-4 text-xs text-[#5E5952]">
+                <p className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4 text-xs text-[var(--color-text-muted)]">
                   {t.rx.laterHint}
                 </p>
               )}
 
-              {error && <p className="text-xs font-medium text-[#8B3A2E]">{error}</p>}
+              {error && <p className="text-xs font-medium text-[var(--color-danger)]">{error}</p>}
             </div>
           )}
 
@@ -375,11 +375,11 @@ export function PrescriptionWizard({ frame, selectedVariant, onClose, onComplete
                   type="button"
                   onClick={() => setUsage(u.id)}
                   className={`flex w-full items-center justify-between rounded-lg border p-4 text-start ${
-                    usage === u.id ? 'border-[#141412] bg-[#FFFFFF]' : 'border-[#E2DDD5] bg-[#FFFFFF]/60'
+                    usage === u.id ? 'border-[var(--color-primary)] bg-[var(--color-surface)]' : 'border-[var(--color-border)] bg-[var(--color-surface)]/60'
                   }`}
                 >
                   <span className="text-sm">{locale === 'ar' ? u.ar : u.en}</span>
-                  {usage === u.id && <Check className="h-4 w-4 text-[#8D7242]" />}
+                  {usage === u.id && <Check className="h-4 w-4 text-[var(--color-primary)]" />}
                 </button>
               ))}
             </div>
@@ -388,56 +388,56 @@ export function PrescriptionWizard({ frame, selectedVariant, onClose, onComplete
           {(step === 6 || step === 7) && (
             <div className="space-y-4">
               <h3 className="text-sm font-semibold">{t.rx.reviewTitle}</h3>
-              <div className="space-y-2.5 rounded-lg border border-[#E2DDD5] bg-[#FFFFFF] p-5 text-xs">
+              <div className="space-y-2.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-5 text-xs">
                 <div className="flex justify-between gap-4">
-                  <span className="text-[#5E5952]">{t.rx.frameLabel}</span>
+                  <span className="text-[var(--color-text-muted)]">{t.rx.frameLabel}</span>
                   <span className="text-end font-medium">
                     {locale === 'ar' ? frame.name_ar : frame.name_en} ({selectedVariant || frame.frame_color}) —{' '}
                     {formatEGP(frame.price_piastres, locale)}
                   </span>
                 </div>
                 <div className="flex justify-between gap-4">
-                  <span className="text-[#5E5952]">{t.rx.steps[0]}</span>
+                  <span className="text-[var(--color-text-muted)]">{t.rx.steps[0]}</span>
                   <span className="font-medium">
                     {locale === 'ar' ? selectedLens.labelAr : selectedLens.labelEn} (+{formatEGP(selectedLens.feePiastres, locale)})
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-[#5E5952]">{t.rx.steps[1]}</span>
+                  <span className="text-[var(--color-text-muted)]">{t.rx.steps[1]}</span>
                   <span className="font-medium">{materialIndex}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-[#5E5952]">{t.rx.steps[3]}</span>
+                  <span className="text-[var(--color-text-muted)]">{t.rx.steps[3]}</span>
                   <span className="font-medium capitalize">{method}</span>
                 </div>
                 {method === 'upload' && uploadId && (
-                  <p className="text-[11px] text-[#4F5642]">
+                  <p className="text-[11px] text-[var(--color-accent)]">
                     {uploadedFileName} (ID: {uploadId})
                   </p>
                 )}
                 {method === 'manual' && (
-                  <div className="border-t border-[#E2DDD5] pt-2 text-[11px] text-[#5E5952] tabular-nums">
+                  <div className="border-t border-[var(--color-border)] pt-2 text-[11px] text-[var(--color-text-muted)] tabular-nums">
                     <p>OD: SPH {od.sph || '-'} / CYL {od.cyl || '-'} / AXIS {od.axis || '-'} / ADD {od.add || '-'}</p>
                     <p>OS: SPH {os.sph || '-'} / CYL {os.cyl || '-'} / AXIS {os.axis || '-'} / ADD {os.add || '-'}</p>
                     {pd && <p>PD: {pd} mm</p>}
                   </div>
                 )}
-                <div className="flex justify-between border-t border-[#E2DDD5] pt-3 text-sm font-semibold">
+                <div className="flex justify-between border-t border-[var(--color-border)] pt-3 text-sm font-semibold">
                   <span>{t.rx.totalPackage}</span>
                   <span className="tabular-nums">{formatEGP(frame.price_piastres + selectedLens.feePiastres, locale)}</span>
                 </div>
               </div>
-              <p className="text-xs text-[#4F5642]">{t.product.rxNotice}</p>
+              <p className="text-xs text-[var(--color-accent)]">{t.product.rxNotice}</p>
             </div>
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-[#E2DDD5] bg-[#FFFFFF] px-6 py-4">
+        <div className="flex items-center justify-between border-t border-[var(--color-border)] bg-[var(--color-surface)] px-6 py-4">
           <button
             type="button"
             disabled={step === 1}
             onClick={() => setStep((s) => Math.max(1, s - 1))}
-            className="rounded-md border border-[#E2DDD5] px-4 py-2 text-xs font-medium text-[#141412] disabled:opacity-40"
+            className="rounded-md border border-[var(--color-border)] px-4 py-2 text-xs font-medium text-[var(--color-text)] disabled:opacity-40"
           >
             {t.rx.back}
           </button>
@@ -445,7 +445,7 @@ export function PrescriptionWizard({ frame, selectedVariant, onClose, onComplete
             <button
               type="button"
               onClick={validateAndNext}
-              className="rounded-md bg-[#141412] px-6 py-2.5 text-xs font-medium text-[#FFFFFF] hover:bg-[#2A2925]"
+              className="rounded-md bg-[var(--color-primary)] px-6 py-2.5 text-xs font-medium text-[var(--color-on-primary)] hover:opacity-90"
             >
               {t.rx.next}
             </button>
@@ -453,7 +453,7 @@ export function PrescriptionWizard({ frame, selectedVariant, onClose, onComplete
             <button
               type="button"
               onClick={handleConfirm}
-              className="rounded-md bg-[#8D7242] px-6 py-2.5 text-xs font-medium text-[#FFFFFF] hover:bg-[#7A6136]"
+              className="rounded-md bg-[var(--color-accent)] px-6 py-2.5 text-xs font-medium text-[var(--color-on-accent)] hover:opacity-90"
             >
               {t.rx.finish}
             </button>

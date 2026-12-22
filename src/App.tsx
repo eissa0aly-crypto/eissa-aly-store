@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { X } from 'lucide-react';
 import { CartDrawer } from './components/CartDrawer';
 import { Footer } from './components/Footer';
@@ -11,6 +12,10 @@ import { CatalogPage } from './pages/CatalogPage';
 import { HomePage } from './pages/HomePage';
 import { NotFoundPage, StaticPolicyPage, WishlistPage } from './pages/InfoAndUtilityPages';
 import { ProductDetailPage } from './pages/ProductDetailPage';
+import { DynamicPage } from './components/DynamicPage';
+import { api } from './services/api';
+import { applyTheme, getStoredTheme, saveThemeLocal } from './theme/themeEngine';
+import { applyFonts, getStoredFonts, saveFontsLocal } from './theme/fontEngine';
 
 function ToastHost() {
   const { toasts, dismissToast } = useStore();
@@ -22,10 +27,10 @@ function ToastHost() {
           key={item.id}
           className={`flex items-center gap-3 rounded-lg px-4 py-3 text-xs font-medium shadow-lg ea-fade-in ${
             item.tone === 'error'
-              ? 'bg-[#8B3A2E] text-[#FFFFFF]'
+              ? 'bg-[var(--color-danger)] text-white'
               : item.tone === 'success'
-              ? 'bg-[#141412] text-[#FFFFFF]'
-              : 'bg-[#FFFFFF] text-[#141412] border border-[#E2DDD5]'
+              ? 'bg-[var(--color-primary)] text-[var(--color-on-primary)] glow-border'
+              : 'bg-[var(--color-surface)] text-[var(--color-text)] border border-[var(--color-border)]'
           }`}
         >
           <span>{item.message}</span>
@@ -133,15 +138,53 @@ function RouterView() {
   if (cleanPath === '/return-policy') return <StaticPolicyPage kind="returns" />;
   if (cleanPath === '/privacy-policy') return <StaticPolicyPage kind="privacy" />;
   if (cleanPath === '/terms') return <StaticPolicyPage kind="terms" />;
+  if (cleanPath.startsWith('/p/')) {
+    return <DynamicPage slug={decodeURIComponent(cleanPath.slice('/p/'.length))} />;
+  }
+  if (cleanPath.startsWith('/page/')) {
+    return <DynamicPage slug={decodeURIComponent(cleanPath.slice('/page/'.length))} />;
+  }
   if (cleanPath === '/admin' || cleanPath.startsWith('/admin/')) return <AdminPage />;
 
   return <NotFoundPage />;
 }
 
 export default function App() {
+  useEffect(() => {
+    // Reconcile instant localStorage theme and fonts with D1/KV source of truth
+    applyTheme(getStoredTheme());
+    applyFonts(getStoredFonts());
+    let active = true;
+    api
+      .getTheme()
+      .then((res) => {
+        if (active && res?.theme) {
+          applyTheme(res.theme);
+          saveThemeLocal(res.theme);
+        }
+      })
+      .catch(() => {
+        // Gracefully keep cached localStorage or default theme
+      });
+    api
+      .getFonts()
+      .then((res) => {
+        if (active && res?.fonts) {
+          applyFonts(res.fonts);
+          saveFontsLocal(res.fonts);
+        }
+      })
+      .catch(() => {
+        // Gracefully keep cached localStorage or default fonts
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   return (
     <StoreProvider>
-      <div className="flex min-h-screen flex-col bg-[#F7F5F2] text-[#141412]">
+      <div className="flex min-h-screen flex-col bg-[var(--color-bg)] text-[var(--color-text)]">
         <Header />
         <main className="flex-1">
           <RouterView />

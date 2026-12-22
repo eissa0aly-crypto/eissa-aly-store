@@ -14,7 +14,7 @@ export function SafeImage({ src, alt, className = '', loading = 'lazy' }: SafeIm
   if (!src || failed) {
     return (
       <div
-        className={`flex flex-col items-center justify-center bg-[#EFECE6] text-[#8A847A] ${className}`}
+        className={`flex flex-col items-center justify-center bg-[var(--color-surface-soft)] text-[var(--color-text-subtle)] ${className}`}
         role="img"
         aria-label={alt}
       >
