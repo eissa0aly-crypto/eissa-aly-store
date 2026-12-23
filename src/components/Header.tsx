@@ -23,6 +23,18 @@ export function Header() {
       ? bannerCfg?.textAr || t.announcement.text
       : bannerCfg?.textEn || t.announcement.text;
 
+  const storeInfo = settings.store_info;
+  const brandTitle =
+    (locale === 'ar' ? storeInfo?.storeNameAr : storeInfo?.storeNameEn) || t.brand.name;
+  const rawLogo = storeInfo?.logoUrl?.trim() || '';
+  const logoUrl =
+    rawLogo &&
+    ((rawLogo.startsWith('/') && !rawLogo.startsWith('//')) ||
+      rawLogo.startsWith('https://') ||
+      rawLogo.startsWith('http://'))
+      ? rawLogo
+      : '';
+
   const dynamicHeaderItems = (navPages || [])
     .filter((p) => p.show_in_header)
     .sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0))
@@ -112,8 +124,15 @@ export function Header() {
                 }}
                 className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[var(--color-text)]"
               >
+                {logoUrl && (
+                  <img
+                    src={logoUrl}
+                    alt={brandTitle}
+                    className="h-8 w-auto max-w-[140px] object-contain"
+                  />
+                )}
                 <span className="font-display text-2xl sm:text-[26px] font-semibold tracking-[0.14em] leading-none glow-text">
-                  {t.brand.name}
+                  {brandTitle}
                 </span>
               </a>
             </div>
@@ -203,7 +222,7 @@ export function Header() {
           <div className="fixed inset-0 bg-[var(--color-overlay)]" onClick={() => setMobileOpen(false)} />
           <div className="relative z-10 flex h-full w-80 max-w-[85vw] flex-col border-e border-[var(--color-border)] bg-[var(--color-bg)] p-6">
             <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-4">
-              <span className="font-display text-2xl font-semibold tracking-[0.14em] text-[var(--color-text)] glow-text">{t.brand.name}</span>
+              <span className="font-display text-2xl font-semibold tracking-[0.14em] text-[var(--color-text)] glow-text">{brandTitle}</span>
               <button
                 type="button"
                 onClick={() => setMobileOpen(false)}

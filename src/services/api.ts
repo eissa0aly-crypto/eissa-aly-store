@@ -101,7 +101,7 @@ async function apiFetch<T>(
 
 export const api = {
   // Public Storefront (v1)
-  getSettings: () => apiFetch<{ settings: SiteSettings }>('/api/v1/settings'),
+  getSettings: () => apiFetch<{ settings: SiteSettings }>('/api/v1/settings', { cache: 'no-store' }),
   getShippingOptions: (country?: string) =>
     apiFetch<{ options?: ShippingOption[]; option?: ShippingOption; currency: string }>(
       `/api/v1/shipping/options${country ? `?country=${encodeURIComponent(country)}` : ''}`

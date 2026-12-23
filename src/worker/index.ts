@@ -240,13 +240,13 @@ async function handleApi(
 
   if (path === '/api/v1/settings' && method === 'GET') {
     const res = await env.DB.prepare(
-      `SELECT key, value_json FROM site_settings WHERE key IN ('contact_social', 'payment_config', 'homepage_banner', 'currency_config', 'domain_config')`
+      `SELECT key, value_json FROM site_settings WHERE key IN ('store_info', 'contact_social', 'payment_config', 'homepage_banner', 'currency_config', 'domain_config')`
     ).all<{ key: string; value_json: string }>();
     const settings: Record<string, unknown> = {};
     for (const r of res.results) {
       settings[r.key] = safeJsonParse(r.value_json, {});
     }
-    return publicJsonResponse({ settings }, 60, requestId, corsOrigin);
+    return jsonResponse({ settings }, 200, requestId, corsOrigin);
   }
 
   // PUBLIC STOREFRONT THEME (KV-cached 300s, strictly whitelisted fields)
@@ -2512,11 +2512,21 @@ async function handleApi(
     const nameAr = cleanText(body.name_ar, 100);
     if (!nameEn || !nameAr) return errorResponse('Arabic and English names required.', 400, requestId, corsOrigin);
     const slug = slugify(nameEn) || `cat-${Date.now()}`;
+    const parentId = body.parent_id ? safeInt(body.parent_id, 0) || null : null;
     try {
       const ins = await env.DB.prepare(
-        `INSERT INTO categories (slug, name_ar, name_en, description_ar, description_en, display_order) VALUES (?, ?, ?, ?, ?, ?)`
+        `INSERT INTO categories (slug, name_ar, name_en, description_ar, description_en, display_order, parent_id, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
-        .bind(slug, nameAr, nameEn, cleanText(body.description_ar, 400), cleanText(body.description_en, 400), Math.max(1, safeInt(body.display_order, 10)))
+        .bind(
+          slug,
+          nameAr,
+          nameEn,
+          cleanText(body.description_ar, 400),
+          cleanText(body.description_en, 400),
+          Math.max(1, safeInt(body.display_order, 10)),
+          parentId,
+          body.is_active === false ? 0 : 1
+        )
         .run();
       const id = Number(ins.meta?.last_row_id ?? 0);
       await writeAuditLog(env.DB, auth, 'category.create', 'category', id, { nameEn }, requestId);
@@ -2801,28 +2811,47 @@ async function handleApi(
     if (auth instanceof Response) return auth;
     const key = settingMatch[1];
     if (
-      !['contact_social', 'payment_config', 'homepage_banner', 'currency_config', 'domain_config', 'failover_config'].includes(
-        key
-      )
+      ![
+        'store_info',
+        'contact_social',
+        'payment_config',
+        'homepage_banner',
+        'currency_config',
+        'domain_config',
+        'failover_config',
+      ].includes(key)
     ) {
       return errorResponse('Unsupported settings key.', 400, requestId, corsOrigin);
     }
     const body = await readJsonBody<Record<string, unknown>>(request);
     if (!body) return errorResponse('Invalid JSON body.', 400, requestId, corsOrigin);
+    const payload: Record<string, unknown> =
+      key === 'store_info'
+        ? {
+            storeNameEn: cleanText(body.storeNameEn, 120),
+            storeNameAr: cleanText(body.storeNameAr, 120),
+            taglineEn: cleanText(body.taglineEn, 240),
+            taglineAr: cleanText(body.taglineAr, 240),
+            addressEn: cleanText(body.addressEn, 240),
+            addressAr: cleanText(body.addressAr, 240),
+            logoUrl: sanitizeImageUrl(body.logoUrl),
+            faviconUrl: sanitizeImageUrl(body.faviconUrl),
+          }
+        : body;
     await env.DB.prepare(
       `INSERT INTO site_settings (key, value_json, updated_at) VALUES (?, ?, datetime('now'))
        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = datetime('now')`
     )
-      .bind(key, JSON.stringify(body))
+      .bind(key, JSON.stringify(payload))
       .run();
     if (key === 'domain_config') {
       await syncAllowedOriginsToKV(env.CATALOG_CACHE, {
         ...DEFAULT_DOMAIN_CONFIG,
-        ...(body as Partial<DomainConfig>),
+        ...(payload as Partial<DomainConfig>),
       });
     }
     await writeAuditLog(env.DB, auth, 'settings.update', 'site_setting', key, {}, requestId);
-    return jsonResponse({ ok: true }, 200, requestId, corsOrigin);
+    return jsonResponse({ ok: true, value: payload }, 200, requestId, corsOrigin);
   }
 
   // ADMIN THEME SETTINGS (owner / manager via 'settings:write')

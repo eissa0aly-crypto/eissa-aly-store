@@ -1411,6 +1411,18 @@ export function AdminPage() {
                     onChange={(e) => setNewCat({ ...newCat, display_order: e.target.value })}
                     className="rounded border border-[#E2DDD5] px-3 py-2 text-xs tabular-nums"
                   />
+                  <input
+                    placeholder="Description (EN)"
+                    value={newCat.description_en}
+                    onChange={(e) => setNewCat({ ...newCat, description_en: e.target.value })}
+                    className="rounded border border-[#E2DDD5] px-3 py-2 text-xs sm:col-span-3"
+                  />
+                  <input
+                    placeholder="الوصف (AR)"
+                    value={newCat.description_ar}
+                    onChange={(e) => setNewCat({ ...newCat, description_ar: e.target.value })}
+                    className="rounded border border-[#E2DDD5] px-3 py-2 text-xs sm:col-span-3"
+                  />
                   <button type="submit" className="rounded bg-[#141412] px-4 py-2 text-xs font-medium text-[#FFFFFF]">
                     {editingCat ? (isAr ? 'تحديث' : 'Update') : t.admin.addCategory}
                   </button>
@@ -1920,7 +1932,13 @@ export function AdminPage() {
           )}
 
           {activeTab === 'theme' && hasPermission('settings:write') && (
-            <ThemeSettings locale={locale} csrfToken={csrfToken} toast={panelToast} />
+            <ThemeSettings
+              locale={locale}
+              csrfToken={csrfToken}
+              toast={panelToast}
+              storeInfo={adminSettings.store_info}
+              onBrandingSaved={refreshSettings}
+            />
           )}
 
           {activeTab === 'fonts' && hasPermission('settings:write') && (
@@ -2031,6 +2049,21 @@ export function AdminPage() {
           {activeTab === 'settings' && (
             <div className="space-y-6">
               <SettingsEditor
+                title={isAr ? 'بيانات المتجر والشعار (Store Info)' : 'Store Info & Branding'}
+                data={(adminSettings.store_info || {}) as Record<string, unknown>}
+                fields={[
+                  'storeNameEn',
+                  'storeNameAr',
+                  'taglineEn',
+                  'taglineAr',
+                  'addressEn',
+                  'addressAr',
+                  'logoUrl',
+                  'faviconUrl',
+                ]}
+                onSave={(val) => handleSaveSettingKey('store_info', val)}
+              />
+              <SettingsEditor
                 title="Contact & Social Links"
                 data={(adminSettings.contact_social || {}) as Record<string, unknown>}
                 fields={['email', 'phone', 'whatsapp', 'instagram', 'facebook', 'hoursEn', 'hoursAr']}
@@ -2130,6 +2163,38 @@ export function AdminPage() {
                 onSave={(val) =>
                   handleSaveSettingKey('homepage_banner', {
                     enabled: adminSettings.homepage_banner?.enabled !== false,
+                    ...val,
+                  })
+                }
+              />
+              <SettingsEditor
+                title={isAr ? 'إعدادات العملة (Currency Config)' : 'Currency Configuration'}
+                data={(adminSettings.currency_config || { base: 'EGP' }) as Record<string, unknown>}
+                fields={[
+                  'base',
+                  'indicativeUsdRate',
+                  'indicativeEurRate',
+                  'indicativeSarRate',
+                  'disclaimerEn',
+                  'disclaimerAr',
+                ]}
+                onSave={(val) =>
+                  handleSaveSettingKey('currency_config', {
+                    ...adminSettings.currency_config,
+                    ...val,
+                    indicativeUsdRate: Number(val.indicativeUsdRate) || adminSettings.currency_config?.indicativeUsdRate || 0.02,
+                    indicativeEurRate: Number(val.indicativeEurRate) || adminSettings.currency_config?.indicativeEurRate || 0.019,
+                    indicativeSarRate: Number(val.indicativeSarRate) || adminSettings.currency_config?.indicativeSarRate || 0.075,
+                  })
+                }
+              />
+              <SettingsEditor
+                title={isAr ? 'إعدادات النطاق (Domain Config)' : 'Domain Configuration'}
+                data={(adminSettings.domain_config || {}) as Record<string, unknown>}
+                fields={['primaryUrl', 'apiBaseUrl']}
+                onSave={(val) =>
+                  handleSaveSettingKey('domain_config', {
+                    ...adminSettings.domain_config,
                     ...val,
                   })
                 }

@@ -3,6 +3,19 @@ import { useStore } from '../context/StoreContext';
 export function Footer() {
   const { locale, t, navigate, settings, navPages } = useStore();
   const cs = settings.contact_social;
+  const storeInfo = settings.store_info;
+  const brandTitle =
+    (locale === 'ar' ? storeInfo?.storeNameAr : storeInfo?.storeNameEn) || t.brand.name;
+  const brandSlogan =
+    (locale === 'ar' ? storeInfo?.taglineAr : storeInfo?.taglineEn) || t.brand.slogan;
+  const rawLogo = storeInfo?.logoUrl?.trim() || '';
+  const logoUrl =
+    rawLogo &&
+    ((rawLogo.startsWith('/') && !rawLogo.startsWith('//')) ||
+      rawLogo.startsWith('https://') ||
+      rawLogo.startsWith('http://'))
+      ? rawLogo
+      : '';
   const dynamicFooterPages = (navPages || [])
     .filter((p) => p.show_in_footer)
     .sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0));
@@ -40,12 +53,19 @@ export function Footer() {
       <div className="mx-auto max-w-[1380px] px-4 py-16 sm:px-6 lg:px-8">
         <div className="grid grid-cols-1 gap-10 md:grid-cols-2 lg:grid-cols-4">
           <div>
+            {logoUrl && (
+              <img
+                src={logoUrl}
+                alt={brandTitle}
+                className="mb-3 h-9 w-auto max-w-[160px] object-contain"
+              />
+            )}
             <p className="font-display text-3xl font-semibold tracking-[0.16em] text-[var(--color-inverse-text)] glow-text">
-              {t.brand.name}
+              {brandTitle}
             </p>
             <p className="mt-2 text-[11px] tracking-[0.22em] text-[var(--color-inverse-muted)]">{t.brand.descriptor}</p>
             <p className="mt-4 max-w-xs text-sm leading-relaxed text-[var(--color-inverse-muted)]">{t.footer.about}</p>
-            <p className="mt-3 text-xs italic text-[var(--color-inverse-muted)]">{t.brand.slogan}</p>
+            <p className="mt-3 text-xs italic text-[var(--color-inverse-muted)]">{brandSlogan}</p>
           </div>
 
           <div>

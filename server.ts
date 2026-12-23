@@ -119,6 +119,12 @@ const migration0012Sql = fs.readFileSync(
 );
 sqlite.exec(migration0012Sql);
 
+const migration0013Sql = fs.readFileSync(
+  path.resolve(process.cwd(), 'migrations', '0013_ensure_owner_permissions.sql'),
+  'utf-8'
+);
+sqlite.exec(migration0013Sql);
+
 function normalizeSqlParams(values: unknown[]): SQLInputValue[] {
   return values.map((v) => {
     if (v === undefined || v === null) return null;

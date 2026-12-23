@@ -22,6 +22,16 @@ export interface AdminUser {
 }
 
 export interface SiteSettings {
+  store_info?: {
+    storeNameEn?: string;
+    storeNameAr?: string;
+    taglineEn?: string;
+    taglineAr?: string;
+    addressEn?: string;
+    addressAr?: string;
+    logoUrl?: string;
+    faviconUrl?: string;
+  };
   contact_social?: {
     email?: string;
     phone?: string;
@@ -55,6 +65,14 @@ export interface SiteSettings {
     indicativeUsdRate?: number;
     indicativeEurRate?: number;
     indicativeSarRate?: number;
+    disclaimerEn?: string;
+    disclaimerAr?: string;
+  };
+  domain_config?: {
+    primaryUrl?: string;
+    apiBaseUrl?: string;
+    allowedOrigins?: string[];
+    customDomainPurchased?: boolean;
   };
 }
 

@@ -170,6 +170,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [refreshCatalogMeta, refreshSettings, refreshNavPages]);
 
   useEffect(() => {
+    const rawFavicon = settings.store_info?.faviconUrl?.trim();
+    if (!rawFavicon) return;
+    const isSafe =
+      (rawFavicon.startsWith('/') && !rawFavicon.startsWith('//')) ||
+      rawFavicon.startsWith('https://') ||
+      rawFavicon.startsWith('http://');
+    if (!isSafe) return;
+    let link = document.querySelector<HTMLLinkElement>("link[rel='icon']");
+    if (!link) {
+      link = document.createElement('link');
+      link.rel = 'icon';
+      document.head.appendChild(link);
+    }
+    link.href = rawFavicon;
+  }, [settings.store_info?.faviconUrl]);
+
+  useEffect(() => {
     const onPop = () => {
       setLocationState({ path: window.location.pathname, search: window.location.search });
     };

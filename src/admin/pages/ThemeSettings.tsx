@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ExternalLink, Moon, Palette, RotateCcw, Save, Sparkles, Sun, X } from 'lucide-react';
+import { Check, ExternalLink, Image as ImageIcon, Moon, Palette, RotateCcw, Save, Sparkles, Sun, X } from 'lucide-react';
+import { MediaPickerModal } from '../../components/MediaPickerModal';
 import { api, type ApiError } from '../../services/api';
+import type { MediaFileItem } from '../../types/cms';
+import type { SiteSettings } from '../../types/store';
 import {
   HEX_COLOR_RE,
   validateThemePayload,
@@ -21,6 +24,8 @@ interface ThemeSettingsProps {
   locale: 'ar' | 'en';
   csrfToken: string | null;
   toast: (message: string, tone?: 'success' | 'error' | 'info') => void;
+  storeInfo?: SiteSettings['store_info'];
+  onBrandingSaved?: () => Promise<void> | void;
 }
 
 const COLOR_FIELDS: Array<{
@@ -42,7 +47,7 @@ const GLOW_OPTIONS: Array<{ value: GlowIntensity; labelEn: string; labelAr: stri
   { value: 'strong', labelEn: 'Strong', labelAr: 'قوي', hintEn: '24px', hintAr: '24px' },
 ];
 
-export function ThemeSettings({ locale, csrfToken, toast }: ThemeSettingsProps) {
+export function ThemeSettings({ locale, csrfToken, toast, storeInfo, onBrandingSaved }: ThemeSettingsProps) {
   const isAr = locale === 'ar';
   const [draft, setDraft] = useState<ThemeConfig>({ ...DEFAULT_THEME_CONFIG });
   const [savedConfig, setSavedConfig] = useState<ThemeConfig>({ ...DEFAULT_THEME_CONFIG });
@@ -51,6 +56,18 @@ export function ThemeSettings({ locale, csrfToken, toast }: ThemeSettingsProps) 
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
   const [updatedByName, setUpdatedByName] = useState<string | null>(null);
   const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [branding, setBranding] = useState<NonNullable<SiteSettings['store_info']>>({
+    storeNameEn: storeInfo?.storeNameEn ?? 'EISSA ALY',
+    storeNameAr: storeInfo?.storeNameAr ?? 'عيسي علي',
+    taglineEn: storeInfo?.taglineEn ?? '',
+    taglineAr: storeInfo?.taglineAr ?? '',
+    addressEn: storeInfo?.addressEn ?? '',
+    addressAr: storeInfo?.addressAr ?? '',
+    logoUrl: storeInfo?.logoUrl ?? '',
+    faviconUrl: storeInfo?.faviconUrl ?? '',
+  });
+  const [savingBranding, setSavingBranding] = useState(false);
+  const [brandingPicker, setBrandingPicker] = useState<'logoUrl' | 'faviconUrl' | null>(null);
   const modalRef = useRef<HTMLDivElement>(null);
   const confirmBtnRef = useRef<HTMLButtonElement>(null);
   const triggerResetRef = useRef<HTMLButtonElement>(null);
@@ -89,6 +106,25 @@ export function ThemeSettings({ locale, csrfToken, toast }: ThemeSettingsProps) 
       }
     };
   }, [isAr, toast]);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .adminGetSettings()
+      .then((res) => {
+        if (!alive) return;
+        const si = res.settings?.store_info;
+        if (si) {
+          setBranding((prev) => ({ ...prev, ...si }));
+        }
+      })
+      .catch(() => {
+        // Non-fatal
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // Immediately preview valid draft changes on the live page (header/footer/root CSS vars)
   useEffect(() => {
@@ -187,6 +223,26 @@ export function ThemeSettings({ locale, csrfToken, toast }: ThemeSettingsProps) 
     setDraft(def);
     await handleSave(def);
     triggerResetRef.current?.focus();
+  };
+
+  const handleSaveBranding = async () => {
+    setSavingBranding(true);
+    try {
+      await api.adminUpdateSetting('store_info', branding as Record<string, unknown>, csrfToken);
+      await onBrandingSaved?.();
+      toast(isAr ? 'تم حفظ الشعار وأيقونة الموقع بنجاح.' : 'Logo & favicon saved and applied.', 'success');
+    } catch (err) {
+      const apiErr = err as ApiError;
+      toast(apiErr.message || (isAr ? 'فشل حفظ الشعار.' : 'Failed to save branding.'), 'error');
+    } finally {
+      setSavingBranding(false);
+    }
+  };
+
+  const handleBrandingMediaSelect = (item: MediaFileItem) => {
+    if (!brandingPicker) return;
+    setBranding((prev) => ({ ...prev, [brandingPicker]: item.url }));
+    setBrandingPicker(null);
   };
 
   if (loading) {
@@ -571,6 +627,71 @@ export function ThemeSettings({ locale, csrfToken, toast }: ThemeSettingsProps) 
         </div>
       </div>
 
+      {/* Logo & Favicon Branding */}
+      <div className="rounded-xl border border-[#E2DDD5] bg-[#FFFFFF] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-[#141412]">
+              {isAr ? 'الشعار وأيقونة الموقع (Logo & Favicon)' : 'Logo & Favicon'}
+            </h3>
+            <p className="text-xs text-[#5E5952]">
+              {isAr
+                ? 'ارفع الشعار وأيقونة المتصفح عبر مدير الوسائط أو أدخل الرابط مباشرة.'
+                : 'Select your storefront logo and browser favicon from R2 media or enter a URL.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={savingBranding}
+            onClick={handleSaveBranding}
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#141412] px-4 py-2 text-xs font-medium text-[#FFFFFF] hover:opacity-90 disabled:opacity-50"
+          >
+            <Save className="h-3.5 w-3.5" />
+            <span>{savingBranding ? (isAr ? 'جاري الحفظ...' : 'Saving...') : isAr ? 'حفظ الشعار والأيقونة' : 'Save Branding'}</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          {(['logoUrl', 'faviconUrl'] as const).map((field) => {
+            const label =
+              field === 'logoUrl'
+                ? isAr ? 'رابط الشعار (Logo)' : 'Logo URL'
+                : isAr ? 'رابط أيقونة الموقع (Favicon)' : 'Favicon URL';
+            const value = branding[field] || '';
+            return (
+              <div key={field} className="space-y-1.5">
+                <label className="block text-xs font-medium text-[#141412]">{label}</label>
+                <div className="flex items-center gap-2">
+                  {value && (
+                    <img
+                      src={value}
+                      alt={label}
+                      className="h-9 w-9 shrink-0 rounded border border-[#E2DDD5] bg-[#F7F5F2] object-contain p-0.5"
+                    />
+                  )}
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={value}
+                    onChange={(e) => setBranding((prev) => ({ ...prev, [field]: e.target.value }))}
+                    placeholder="/api/v1/media/..."
+                    className="min-w-0 flex-1 rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2 text-xs text-[#141412]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setBrandingPicker(field)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#8D7242] bg-[#FFFFFF] px-3 py-2 text-xs font-medium text-[#8D7242] hover:bg-[#FAF7F0]"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5" />
+                    <span>{isAr ? 'اختيار' : 'Pick'}</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Reset Confirmation Modal (Focus-trapped, Esc-dismissible) */}
       {resetModalOpen && (
         <div
@@ -633,6 +754,15 @@ export function ThemeSettings({ locale, csrfToken, toast }: ThemeSettingsProps) 
           </div>
         </div>
       )}
+
+      <MediaPickerModal
+        open={Boolean(brandingPicker)}
+        onClose={() => setBrandingPicker(null)}
+        onSelect={handleBrandingMediaSelect}
+        csrfToken={csrfToken}
+        defaultFolder="branding"
+        locale={locale}
+      />
     </div>
   );
 }

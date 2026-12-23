@@ -10,6 +10,16 @@ interface HomeCarouselProps {
   onNavigate?: (href: string) => void;
 }
 
+function getScrollBehavior(): ScrollBehavior {
+  if (
+    typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return 'auto';
+  }
+  return 'smooth';
+}
+
 export function HomeCarousel({ carousel, locale, onNavigate }: HomeCarouselProps) {
   const isAr = locale === 'ar';
   const slides = (carousel.slides || []).filter((s) => Boolean(s.image_url));
@@ -17,22 +27,36 @@ export function HomeCarousel({ carousel, locale, onNavigate }: HomeCarouselProps
   const [activeIndex, setActiveIndex] = useState(0);
   const [paused, setPaused] = useState(false);
 
+  const scrollToSlide = useCallback((index: number, behavior?: ScrollBehavior) => {
+    const track = trackRef.current;
+    if (!track) return;
+    const width = track.clientWidth;
+    if (width <= 0) return;
+    track.scrollTo({
+      left: index * width,
+      behavior: behavior ?? getScrollBehavior(),
+    });
+  }, []);
+
   const goTo = useCallback(
     (index: number) => {
       if (slides.length === 0) return;
       const wrapped = ((index % slides.length) + slides.length) % slides.length;
       setActiveIndex(wrapped);
-      const track = trackRef.current;
-      if (!track) return;
-      const child = track.children[wrapped] as HTMLElement | undefined;
-      if (child) {
-        child.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'start' });
-      }
+      scrollToSlide(wrapped);
     },
-    [slides.length]
+    [scrollToSlide, slides.length]
   );
 
-  // Sync active dot on manual scroll / swipe
+  // Keep activeIndex in bounds when slides array changes
+  useEffect(() => {
+    if (slides.length > 0 && activeIndex >= slides.length) {
+      setActiveIndex(0);
+      scrollToSlide(0, 'auto');
+    }
+  }, [activeIndex, scrollToSlide, slides.length]);
+
+  // Sync active dot on manual scroll / swipe (track uses dir="ltr" so scrollLeft is always >= 0)
   useEffect(() => {
     const track = trackRef.current;
     if (!track || slides.length <= 1) return;
@@ -41,7 +65,7 @@ export function HomeCarousel({ carousel, locale, onNavigate }: HomeCarouselProps
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
         const width = track.clientWidth || 1;
-        const idx = Math.round(Math.abs(track.scrollLeft) / width);
+        const idx = Math.round(track.scrollLeft / width);
         setActiveIndex(Math.min(slides.length - 1, Math.max(0, idx)));
       });
     };
@@ -52,29 +76,20 @@ export function HomeCarousel({ carousel, locale, onNavigate }: HomeCarouselProps
     };
   }, [slides.length]);
 
-  // Autoplay interval (respects hover/focus pause & prefers-reduced-motion)
+  // Autoplay interval: runs whenever carousel.autoplay === true and 2+ slides exist.
+  // Respects prefers-reduced-motion by using instant slide transitions ('auto') instead of killing autoplay.
   useEffect(() => {
-    if (!carousel.autoplay || paused || slides.length <= 1) return;
-    if (
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    ) {
-      return;
-    }
+    if (!carousel.enabled || !carousel.autoplay || paused || slides.length <= 1) return;
     const ms = Math.min(15000, Math.max(1000, Number(carousel.interval_ms) || 4000));
     const timer = window.setInterval(() => {
       setActiveIndex((prev) => {
         const next = (prev + 1) % slides.length;
-        const track = trackRef.current;
-        const child = track?.children[next] as HTMLElement | undefined;
-        if (child) {
-          child.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'start' });
-        }
+        scrollToSlide(next, getScrollBehavior());
         return next;
       });
     }, ms);
     return () => window.clearInterval(timer);
-  }, [carousel.autoplay, carousel.interval_ms, paused, slides.length]);
+  }, [carousel.enabled, carousel.autoplay, carousel.interval_ms, paused, scrollToSlide, slides.length]);
 
   if (!carousel.enabled || slides.length === 0) return null;
 
@@ -90,7 +105,8 @@ export function HomeCarousel({ carousel, locale, onNavigate }: HomeCarouselProps
       <div className="relative overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] glow-card">
         <div
           ref={trackRef}
-          className="flex snap-x snap-mandatory overflow-x-auto scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          dir="ltr"
+          className="flex snap-x snap-mandatory overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           {slides.map((slide, idx) => {
             const title = isAr ? slide.title_ar || slide.title_en : slide.title_en || slide.title_ar;
@@ -98,7 +114,10 @@ export function HomeCarousel({ carousel, locale, onNavigate }: HomeCarouselProps
             const isInternal = Boolean(href && href.startsWith('/') && !href.startsWith('//'));
 
             const inner = (
-              <div className="relative aspect-[16/7] min-h-[240px] w-full overflow-hidden bg-[var(--color-surface-soft)] sm:aspect-[21/8]">
+              <div
+                dir={isAr ? 'rtl' : 'ltr'}
+                className="relative aspect-[16/7] min-h-[240px] w-full overflow-hidden bg-[var(--color-surface-soft)] sm:aspect-[21/8]"
+              >
                 <SafeImage
                   src={slide.image_url}
                   alt={title || `Slide ${idx + 1}`}
