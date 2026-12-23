@@ -34,6 +34,10 @@ export interface SiteSettings {
   payment_config?: {
     codEnabled?: boolean;
     bankTransferEnabled?: boolean;
+    walletEnabled?: boolean;
+    walletNumber?: string;
+    walletInstructionsEn?: string;
+    walletInstructionsAr?: string;
     paymobEnabled?: boolean;
     bankName?: string;
     accountName?: string;
@@ -231,6 +235,9 @@ export interface OrderSummary {
   paymentStatus?: PaymentStatus | string;
   payment_status?: PaymentStatus | string;
   paymentInstructions?: string;
+  walletTransferred?: boolean;
+  walletReference?: string;
+  external_reference?: string;
   status: string;
   prescriptionStatus?: string;
   prescription_status?: string;

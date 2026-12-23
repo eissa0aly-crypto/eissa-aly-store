@@ -9,6 +9,7 @@ import {
   FileText,
   FolderTree,
   History,
+  Home,
   Image as ImageIcon,
   KeyRound,
   Layers,
@@ -47,6 +48,7 @@ import { ThemeSettings } from '../admin/pages/ThemeSettings';
 import { FontSettings } from '../admin/pages/FontSettings';
 import { MediaManager } from '../admin/pages/MediaManager';
 import { PagesManager } from '../admin/pages/PagesManager';
+import { HomepageSettings } from '../admin/pages/HomepageSettings';
 import { MediaPickerModal } from '../components/MediaPickerModal';
 import { useStore } from '../context/StoreContext';
 import { api, type ApiError } from '../services/api';
@@ -69,6 +71,7 @@ type AdminTab =
   | 'fonts'
   | 'media'
   | 'pages'
+  | 'homepage'
   | 'integrations'
   | 'excel'
   | 'backups'
@@ -146,6 +149,7 @@ export function AdminPage() {
     if (clean === '/admin/fonts') return 'fonts';
     if (clean === '/admin/media') return 'media';
     if (clean === '/admin/pages' || clean.startsWith('/admin/pages/')) return 'pages';
+    if (clean === '/admin/homepage') return 'homepage';
     return 'overview';
   });
   const [pagesEditTarget, setPagesEditTarget] = useState<number | 'new' | null>(() => {
@@ -392,6 +396,7 @@ export function AdminPage() {
       { tab: 'fonts', perm: 'settings:write' },
       { tab: 'media', perm: 'media:write' },
       { tab: 'pages', perm: 'settings:write' },
+      { tab: 'homepage', perm: 'settings:write' },
       { tab: 'integrations', perm: 'integrations:manage' },
       { tab: 'excel', perm: 'excel:export' },
       { tab: 'backups', perm: 'backup:manage' },
@@ -428,6 +433,8 @@ export function AdminPage() {
         const m = clean.match(/^\/admin\/pages\/(\d+)$/);
         setPagesEditTarget(m ? Number(m[1]) : null);
       }
+    } else if (clean === '/admin/homepage' && activeTab !== 'homepage') {
+      setActiveTab('homepage');
     }
   }, [path, activeTab]);
 
@@ -851,6 +858,7 @@ export function AdminPage() {
     { id: 'fonts', label: isAr ? 'الخطوط' : 'Fonts', icon: Type, perm: 'settings:write', group: 'settings' },
     { id: 'media', label: isAr ? 'مدير الوسائط' : 'Media Manager', icon: ImageIcon, perm: 'media:write', group: 'content' },
     { id: 'pages', label: isAr ? 'الصفحات' : 'Pages', icon: FileText, perm: 'settings:write', group: 'content' },
+    { id: 'homepage', label: isAr ? 'الصفحة الرئيسية' : 'Homepage', icon: Home, perm: 'settings:write', group: 'content' },
     { id: 'integrations', label: isAr ? 'التكاملات و API' : 'Integrations & Keys', icon: KeyRound, perm: 'integrations:manage' },
     { id: 'excel', label: isAr ? 'Excel / CSV' : 'Excel / CSV', icon: FileSpreadsheet, perm: 'excel:export' },
     { id: 'backups', label: isAr ? 'النسخ الاحتياطي' : 'Backups', icon: DatabaseBackup, perm: 'backup:manage' },
@@ -967,10 +975,13 @@ export function AdminPage() {
                     } else if (item.id === 'pages') {
                       setPagesEditTarget(null);
                       navigate('/admin/pages');
+                    } else if (item.id === 'homepage') {
+                      navigate('/admin/homepage');
                     } else if (
                       clean === '/admin/theme' ||
                       clean === '/admin/fonts' ||
                       clean === '/admin/media' ||
+                      clean === '/admin/homepage' ||
                       clean === '/admin/pages' ||
                       clean.startsWith('/admin/pages/')
                     ) {
@@ -1544,8 +1555,32 @@ export function AdminPage() {
                           {o.notes && (
                             <p className="mt-0.5 text-[11px] italic text-[#5E5952]">Note: {o.notes}</p>
                           )}
-                          <p className="mt-1 font-semibold tabular-nums text-[#141412]">
-                            {formatEGP(o.total_piastres ?? 0, locale)} ({o.payment_method})
+                          <p className="mt-1 flex flex-wrap items-center gap-2 font-semibold tabular-nums text-[#141412]">
+                            <span>
+                              {formatEGP(o.total_piastres ?? 0, locale)} (
+                              {o.payment_method === 'wallet'
+                                ? isAr
+                                  ? 'محفظة إلكترونية'
+                                  : 'Mobile Wallet'
+                                : o.payment_method}
+                              )
+                            </span>
+                            {o.payment_method === 'wallet' && (o.walletTransferred || o.payment_status === 'paid') && (
+                              <span className="rounded-full bg-[#EAF5EE] px-2 py-0.5 text-[11px] font-semibold text-[#1E6B3B]">
+                                {o.payment_status === 'paid'
+                                  ? isAr
+                                    ? 'تم التحويل (مؤكد)'
+                                    : 'Transferred (Verified)'
+                                  : isAr
+                                  ? 'تم التحويل'
+                                  : 'Transferred'}
+                              </span>
+                            )}
+                            {o.payment_method === 'wallet' && o.walletReference && (
+                              <span dir="ltr" className="font-mono text-[11px] font-normal text-[#5E5952]">
+                                Ref: {o.walletReference}
+                              </span>
+                            )}
                           </p>
                         </div>
 
@@ -1588,7 +1623,21 @@ export function AdminPage() {
                               >
                                 {PAYMENT_STATUSES.map((s) => (
                                   <option key={s} value={s}>
-                                    Pay: {s}
+                                    {o.payment_method === 'wallet'
+                                      ? s === 'paid'
+                                        ? isAr
+                                          ? 'تم التحويل (مؤكد)'
+                                          : 'Pay: Transferred (Paid)'
+                                        : s === 'manual_review'
+                                        ? isAr
+                                          ? 'تم التحويل - قيد المراجعة'
+                                          : 'Pay: Transferred (Review)'
+                                        : s === 'pending'
+                                        ? isAr
+                                          ? 'بانتظار التحويل'
+                                          : 'Pay: Awaiting Transfer'
+                                        : `Pay: ${s}`
+                                      : `Pay: ${s}`}
                                   </option>
                                 ))}
                               </select>
@@ -1886,6 +1935,10 @@ export function AdminPage() {
             />
           )}
 
+          {activeTab === 'homepage' && hasPermission('settings:write') && (
+            <HomepageSettings locale={locale} csrfToken={csrfToken} onToast={toast} />
+          )}
+
           {activeTab === 'integrations' && hasPermission('integrations:manage') && (
             <AdminIntegrationsPanel locale={locale} csrfToken={csrfToken} toast={panelToast} />
           )}
@@ -1997,6 +2050,19 @@ export function AdminPage() {
                   <label className="flex items-center gap-2">
                     <input
                       type="checkbox"
+                      checked={adminSettings.payment_config?.walletEnabled !== false}
+                      onChange={async (e) => {
+                        const next = { ...adminSettings.payment_config, walletEnabled: e.target.checked };
+                        setAdminSettings((s) => ({ ...s, payment_config: next }));
+                        await handleSaveSettingKey('payment_config', next as Record<string, unknown>);
+                      }}
+                      className="accent-[#141412]"
+                    />
+                    <span>{isAr ? 'المحفظة الإلكترونية (01287556215)' : 'Mobile Wallet (01287556215)'}</span>
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
                       checked={adminSettings.payment_config?.bankTransferEnabled !== false}
                       onChange={async (e) => {
                         const next = { ...adminSettings.payment_config, bankTransferEnabled: e.target.checked };
@@ -2010,12 +2076,25 @@ export function AdminPage() {
                 </div>
               </div>
               <SettingsEditor
-                title="Bank Transfer Instructions"
-                data={(adminSettings.payment_config || {}) as Record<string, unknown>}
-                fields={['bankName', 'accountName', 'iban', 'instructionsEn', 'instructionsAr']}
+                title={isAr ? 'إعدادات المحفظة والتحويل البنكي' : 'Wallet & Bank Transfer Instructions'}
+                data={{
+                  walletNumber: '01287556215',
+                  ...(adminSettings.payment_config || {}),
+                } as Record<string, unknown>}
+                fields={[
+                  'walletNumber',
+                  'walletInstructionsAr',
+                  'walletInstructionsEn',
+                  'bankName',
+                  'accountName',
+                  'iban',
+                  'instructionsEn',
+                  'instructionsAr',
+                ]}
                 onSave={(val) =>
                   handleSaveSettingKey('payment_config', {
                     codEnabled: adminSettings.payment_config?.codEnabled !== false,
+                    walletEnabled: adminSettings.payment_config?.walletEnabled !== false,
                     bankTransferEnabled: adminSettings.payment_config?.bankTransferEnabled !== false,
                     paymobEnabled: Boolean(adminSettings.payment_config?.paymobEnabled),
                     ...val,

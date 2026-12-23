@@ -17,6 +17,11 @@ import { DEFAULT_THEME_CONFIG, validateThemePayload, type ThemeConfig } from '..
 import { DEFAULT_FONT_CONFIG, validateFontPayload, type FontConfig } from '../theme/fontEngine';
 import { PAGE_SLUG_RE, validateAndNormalizeBlocks } from '../types/cms';
 import {
+  cloneDefaultHomepageConfig,
+  validateHomepagePayload,
+  type HomepageConfig,
+} from '../types/homepage';
+import {
   DEFAULT_DOMAIN_CONFIG,
   readAllowedOriginsFromKV,
   syncAllowedOriginsToKV,
@@ -48,7 +53,12 @@ import {
   verifyPrescriptionAccessToken,
 } from './crypto';
 import { runGroqShoppingAssistant, type ChatMessageInput } from './groq';
-import { getPaymentProvider } from './payments/provider';
+import {
+  DEFAULT_WALLET_NUMBER,
+  encodeWalletReference,
+  getPaymentProvider,
+  parseWalletPaymentMeta,
+} from './payments/provider';
 import {
   readR2Object,
   storePrivatePrescriptionFile,
@@ -366,6 +376,62 @@ async function handleApi(
     try {
       await env.CATALOG_CACHE.put(FONTS_CACHE_KEY, JSON.stringify(payload), {
         expirationTtl: FONTS_CACHE_TTL_SECONDS,
+      });
+    } catch {
+      // Non-fatal
+    }
+    return jsonResponse(payload, 200, requestId, corsOrigin);
+  }
+
+  // PUBLIC HOMEPAGE CONFIG (KV cached 300s, browser no-store so admin saves appear immediately)
+  if (path === '/api/v1/homepage' && method === 'GET') {
+    const HOMEPAGE_CACHE_KEY = 'homepage:v1';
+    const HOMEPAGE_CACHE_TTL_SECONDS = 300;
+    try {
+      const cached = await env.CATALOG_CACHE.get(HOMEPAGE_CACHE_KEY);
+      if (cached) {
+        const parsed = JSON.parse(cached) as {
+          config: HomepageConfig;
+          updatedAt: string | null;
+          updatedBy: number | null;
+        };
+        if (parsed && parsed.config) {
+          return jsonResponse(parsed, 200, requestId, corsOrigin);
+        }
+      }
+    } catch {
+      // Cache miss or parse failure -> read from D1
+    }
+
+    let config: HomepageConfig = cloneDefaultHomepageConfig();
+    let updatedAt: string | null = null;
+    let updatedBy: number | null = null;
+    try {
+      const row = await env.DB.prepare(
+        `SELECT config_json, updated_at, updated_by
+         FROM homepage_settings
+         WHERE id = 1
+         LIMIT 1`
+      ).first<{
+        config_json: string;
+        updated_at: string | null;
+        updated_by: number | null;
+      }>();
+      if (row) {
+        const parsedRaw = JSON.parse(row.config_json) as unknown;
+        const checked = validateHomepagePayload(parsedRaw);
+        if (checked.ok) config = checked.config;
+        updatedAt = row.updated_at || null;
+        updatedBy = typeof row.updated_by === 'number' ? row.updated_by : null;
+      }
+    } catch {
+      // Migration 0011 not applied yet -> safe defaults
+    }
+
+    const payload = { config, updatedAt, updatedBy };
+    try {
+      await env.CATALOG_CACHE.put(HOMEPAGE_CACHE_KEY, JSON.stringify(payload), {
+        expirationTtl: HOMEPAGE_CACHE_TTL_SECONDS,
       });
     } catch {
       // Non-fatal
@@ -952,6 +1018,8 @@ async function handleApi(
       postalCode?: string;
       notes?: string;
       paymentMethod?: string;
+      walletTransferred?: boolean;
+      walletReference?: string;
       couponCode?: string;
       idempotencyKey?: string;
       prescriptionConsent?: boolean;
@@ -971,13 +1039,18 @@ async function handleApi(
         `SELECT o.id, o.order_number, o.customer_name, o.phone, o.country_code, o.currency,
                 o.subtotal_piastres, o.shipping_piastres, o.discount_piastres, o.total_piastres,
                 o.status, o.prescription_status, o.created_at,
-                p.provider AS payment_method, p.payment_status, p.instructions_note
+                p.provider AS payment_method, p.payment_status, p.instructions_note, p.external_reference
          FROM orders o LEFT JOIN payments p ON p.order_id = o.id
          WHERE o.idempotency_key = ? LIMIT 1`
       )
         .bind(idempotencyKey)
         .first<Record<string, unknown>>();
       if (existingOrder) {
+        const walletMeta = parseWalletPaymentMeta(
+          existingOrder.payment_method,
+          existingOrder.external_reference,
+          existingOrder.payment_status
+        );
         return jsonResponse(
           {
             ok: true,
@@ -995,7 +1068,9 @@ async function handleApi(
               totalPiastres: existingOrder.total_piastres,
               status: existingOrder.status,
               paymentStatus: existingOrder.payment_status,
-              paymentMethod: existingOrder.payment_method,
+              paymentMethod: walletMeta.paymentMethod,
+              walletTransferred: walletMeta.walletTransferred,
+              walletReference: walletMeta.walletReference,
               paymentInstructions: existingOrder.instructions_note,
               prescriptionStatus: existingOrder.prescription_status,
               createdAt: existingOrder.created_at,
@@ -1041,18 +1116,24 @@ async function handleApi(
       );
     }
 
-    // Payment provider check (only COD & Manual Bank Transfer active initially, respecting site_settings)
+    // Payment provider check (COD, Mobile Wallet, Manual Bank Transfer active, respecting site_settings)
     const paySettingRowEarly = await env.DB.prepare(
       `SELECT value_json FROM site_settings WHERE key = 'payment_config' LIMIT 1`
     ).first<{ value_json: string }>();
-    const payCfgEarly = safeJsonParse<{ codEnabled?: boolean; bankTransferEnabled?: boolean; instructionsEn?: string }>(
-      paySettingRowEarly?.value_json,
-      {}
-    );
+    const payCfgEarly = safeJsonParse<{
+      codEnabled?: boolean;
+      bankTransferEnabled?: boolean;
+      walletEnabled?: boolean;
+      walletNumber?: string;
+      walletInstructionsAr?: string;
+      walletInstructionsEn?: string;
+      instructionsEn?: string;
+    }>(paySettingRowEarly?.value_json, {});
     const provider = getPaymentProvider(paymentMethod);
     const methodDisabled =
       (paymentMethod === 'cod' && payCfgEarly.codEnabled === false) ||
-      (paymentMethod === 'bank_transfer' && payCfgEarly.bankTransferEnabled === false);
+      (paymentMethod === 'bank_transfer' && payCfgEarly.bankTransferEnabled === false) ||
+      (paymentMethod === 'wallet' && payCfgEarly.walletEnabled === false);
     if (!provider.isAvailable(env) || paymentMethod === 'paymob' || methodDisabled) {
       return errorResponse(
         'Selected payment method is not currently available.',
@@ -1412,6 +1493,9 @@ async function handleApi(
       syncState: 'committed',
     });
 
+    const walletNumber = cleanText(payCfgEarly.walletNumber, 30) || DEFAULT_WALLET_NUMBER;
+    const walletTransferred = paymentMethod === 'wallet' ? Boolean(body.walletTransferred) : false;
+    const walletReference = paymentMethod === 'wallet' ? cleanText(body.walletReference, 80) : '';
     const paymentInit = await provider.initiate(
       {
         orderNumber,
@@ -1420,9 +1504,14 @@ async function handleApi(
         customerName,
         phone,
         email,
+        walletNumber,
+        walletTransferred,
+        walletReference,
       },
       env,
-      payCfgEarly.instructionsEn
+      paymentMethod === 'wallet'
+        ? payCfgEarly.walletInstructionsAr || payCfgEarly.walletInstructionsEn
+        : payCfgEarly.instructionsEn
     );
 
     const followUpStmts: D1PreparedStatement[] = [
@@ -1448,9 +1537,16 @@ async function handleApi(
          VALUES (?, NULL, 'pending', 'Order placed via storefront checkout', 'customer')`
       ).bind(orderId),
       env.DB.prepare(
-        `INSERT INTO payments (order_id, provider, payment_status, amount_piastres, currency, instructions_note)
-         VALUES (?, ?, ?, ?, 'EGP', ?)`
-      ).bind(orderId, paymentInit.provider, paymentInit.paymentStatus, totalPiastres, paymentInit.instructionsNote),
+        `INSERT INTO payments (order_id, provider, payment_status, amount_piastres, currency, external_reference, instructions_note)
+         VALUES (?, ?, ?, ?, 'EGP', ?, ?)`
+      ).bind(
+        orderId,
+        paymentInit.provider,
+        paymentInit.paymentStatus,
+        totalPiastres,
+        paymentInit.externalReference || '',
+        paymentInit.instructionsNote
+      ),
       ...decremented.map((d) =>
         env.DB.prepare(
           `INSERT INTO inventory_movements (product_id, variant_id, delta, previous_stock, new_stock, reason, actor_email)
@@ -1496,7 +1592,9 @@ async function handleApi(
           totalPiastres,
           status: 'pending',
           paymentStatus: paymentInit.paymentStatus,
-          paymentMethod: paymentInit.provider,
+          paymentMethod: paymentInit.publicMethod,
+          walletTransferred: Boolean(paymentInit.walletTransferred),
+          walletReference: paymentInit.walletReference || '',
           paymentInstructions: paymentInit.instructionsNote,
           prescriptionStatus,
           items: resolvedItems,
@@ -1518,7 +1616,7 @@ async function handleApi(
       `SELECT o.id, o.order_number, o.customer_name, o.phone, o.country_code, o.address_json,
               o.prescription_status, o.subtotal_piastres, o.shipping_piastres, o.discount_piastres,
               o.total_piastres, o.currency, o.coupon_code, o.status, o.created_at,
-              p.provider AS payment_method, p.payment_status, p.instructions_note
+              p.provider AS payment_method, p.payment_status, p.instructions_note, p.external_reference
        FROM orders o
        LEFT JOIN payments p ON p.order_id = o.id
        WHERE o.order_number = ? LIMIT 1`
@@ -1540,6 +1638,12 @@ async function handleApi(
       .bind(order.id)
       .all();
 
+    const walletMeta = parseWalletPaymentMeta(
+      order.payment_method,
+      order.external_reference,
+      order.payment_status
+    );
+
     return jsonResponse(
       {
         order: {
@@ -1552,14 +1656,95 @@ async function handleApi(
           discountPiastres: order.discount_piastres,
           totalPiastres: order.total_piastres,
           status: order.status,
-          paymentMethod: order.payment_method,
+          paymentMethod: walletMeta.paymentMethod,
           paymentStatus: order.payment_status,
+          walletTransferred: walletMeta.walletTransferred,
+          walletReference: walletMeta.walletReference,
           paymentInstructions: order.instructions_note,
           prescriptionStatus: order.prescription_status,
           address: safeJsonParse(String(order.address_json || '{}'), {}),
           items: itemsRes.results,
           createdAt: order.created_at,
         },
+      },
+      200,
+      requestId,
+      corsOrigin
+    );
+  }
+
+  // CUSTOMER WALLET TRANSFER CONFIRMATION (phone-verified, sets 'manual_review' — never auto-'paid')
+  const walletConfirmMatch = path.match(/^\/api\/v1\/orders\/([^/]+)\/wallet-transfer$/);
+  if (walletConfirmMatch && method === 'POST') {
+    if (!checkRateLimit(`wallet-confirm:${ip}`, 10, 60_000)) {
+      return errorResponse('Too many attempts. Please wait a moment.', 429, requestId, corsOrigin);
+    }
+    const orderNumber = decodeURIComponent(walletConfirmMatch[1]).toUpperCase();
+    const body = await readJsonBody<{ phone?: string; walletReference?: string }>(request);
+    if (!body) return errorResponse('Invalid JSON body.', 400, requestId, corsOrigin);
+
+    const phoneParam = normalizePhone(cleanText(body.phone, 30));
+    const walletReference = cleanText(body.walletReference, 80);
+
+    const order = await env.DB.prepare(
+      `SELECT o.id, o.phone, p.id AS payment_id, p.provider AS payment_method, p.payment_status, p.external_reference
+       FROM orders o
+       LEFT JOIN payments p ON p.order_id = o.id
+       WHERE o.order_number = ? LIMIT 1`
+    )
+      .bind(orderNumber)
+      .first<{
+        id: number;
+        phone: string;
+        payment_id: number | null;
+        payment_method: string | null;
+        payment_status: string | null;
+        external_reference: string | null;
+      }>();
+
+    if (!order || !order.payment_id) return errorResponse('Order not found.', 404, requestId, corsOrigin);
+
+    const storedPhone = normalizePhone(String(order.phone || ''));
+    if (!phoneParam || phoneParam.length < 4 || !storedPhone.endsWith(phoneParam.slice(-6))) {
+      return errorResponse('Phone verification required to update this order.', 403, requestId, corsOrigin);
+    }
+
+    const meta = parseWalletPaymentMeta(order.payment_method, order.external_reference, order.payment_status);
+    if (meta.paymentMethod !== 'wallet') {
+      return errorResponse('This order does not use mobile wallet payment.', 400, requestId, corsOrigin);
+    }
+
+    const currentStatus = String(order.payment_status || 'pending');
+    if (currentStatus === 'paid' || currentStatus === 'refunded' || currentStatus === 'failed') {
+      return jsonResponse(
+        {
+          ok: true,
+          paymentStatus: currentStatus,
+          walletTransferred: currentStatus === 'paid' || meta.walletTransferred,
+          walletReference: meta.walletReference,
+        },
+        200,
+        requestId,
+        corsOrigin
+      );
+    }
+
+    const mergedRef = walletReference || meta.walletReference;
+    const encoded = encodeWalletReference(true, mergedRef);
+    await env.DB.prepare(
+      `UPDATE payments
+       SET payment_status = 'manual_review', external_reference = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    )
+      .bind(encoded, order.payment_id)
+      .run();
+
+    return jsonResponse(
+      {
+        ok: true,
+        paymentStatus: 'manual_review',
+        walletTransferred: true,
+        walletReference: mergedRef,
       },
       200,
       requestId,
@@ -2377,8 +2562,12 @@ async function handleApi(
     const orders = await Promise.all(
       rows.results.map(async (o) => {
         const itemsRes = await env.DB.prepare(`SELECT * FROM order_items WHERE order_id = ?`).bind(o.id).all();
+        const walletMeta = parseWalletPaymentMeta(o.payment_method, o.external_reference, o.payment_status);
         return {
           ...o,
+          payment_method: walletMeta.paymentMethod,
+          walletTransferred: walletMeta.walletTransferred,
+          walletReference: walletMeta.walletReference,
           address: safeJsonParse(String(o.address_json || '{}'), {}),
           items: itemsRes.results,
           // Mask private prescription JSON unless caller has orders:read_rx permission
@@ -2847,6 +3036,103 @@ async function handleApi(
       {
         ok: true,
         fonts: validated.config,
+        updatedAt,
+        updatedBy: auth.id,
+        updatedByName: auth.fullName || auth.username,
+      },
+      200,
+      requestId,
+      corsOrigin
+    );
+  }
+
+  // ADMIN HOMEPAGE MANAGER (owner / manager via 'settings:write')
+  if (path === '/api/v1/admin/homepage' && method === 'GET') {
+    const auth = await requirePermission(request, env, 'settings:write', requestId, corsOrigin);
+    if (auth instanceof Response) return auth;
+
+    let config: HomepageConfig = cloneDefaultHomepageConfig();
+    let updatedAt: string | null = null;
+    let updatedBy: number | null = null;
+    let updatedByName: string | null = null;
+    try {
+      const row = await env.DB.prepare(
+        `SELECT h.config_json, h.updated_at, h.updated_by, u.full_name, u.username
+         FROM homepage_settings h
+         LEFT JOIN users u ON u.id = h.updated_by
+         WHERE h.id = 1
+         LIMIT 1`
+      ).first<{
+        config_json: string;
+        updated_at: string | null;
+        updated_by: number | null;
+        full_name: string | null;
+        username: string | null;
+      }>();
+      if (row) {
+        const parsedRaw = JSON.parse(row.config_json) as unknown;
+        const checked = validateHomepagePayload(parsedRaw);
+        if (checked.ok) config = checked.config;
+        updatedAt = row.updated_at || null;
+        updatedBy = typeof row.updated_by === 'number' ? row.updated_by : null;
+        updatedByName = row.full_name || row.username || null;
+      }
+    } catch {
+      // Safe defaults
+    }
+    return jsonResponse({ config, updatedAt, updatedBy, updatedByName }, 200, requestId, corsOrigin);
+  }
+
+  if (path === '/api/v1/admin/homepage' && method === 'PUT') {
+    const auth = await requirePermission(request, env, 'settings:write', requestId, corsOrigin);
+    if (auth instanceof Response) return auth;
+
+    const body = await readJsonBody<unknown>(request);
+    if (!body) return errorResponse('Invalid JSON body.', 400, requestId, corsOrigin, 'INVALID_BODY');
+
+    const validated = validateHomepagePayload(body);
+    if (!validated.ok) return errorResponse(validated.error, 400, requestId, corsOrigin, 'INVALID_HOMEPAGE');
+
+    await env.DB.prepare(
+      `INSERT INTO homepage_settings (id, config_json, updated_at, updated_by)
+       VALUES (1, ?, datetime('now'), ?)
+       ON CONFLICT(id) DO UPDATE SET
+         config_json = excluded.config_json,
+         updated_at = datetime('now'),
+         updated_by = excluded.updated_by`
+    )
+      .bind(JSON.stringify(validated.config), auth.id)
+      .run();
+
+    try {
+      await env.CATALOG_CACHE.delete('homepage:v1');
+    } catch {
+      // Non-fatal
+    }
+
+    const savedRow = await env.DB.prepare(
+      `SELECT updated_at FROM homepage_settings WHERE id = 1 LIMIT 1`
+    ).first<{ updated_at: string }>();
+    const updatedAt = savedRow?.updated_at || new Date().toISOString();
+
+    await writeAuditLog(
+      env.DB,
+      auth,
+      'homepage.update',
+      'homepage_settings',
+      1,
+      {
+        enabled_sections: validated.config.sections.filter((s) => s.enabled).map((s) => s.type),
+        carousel_enabled: validated.config.carousel.enabled,
+        slides_count: validated.config.carousel.slides.length,
+      },
+      requestId
+    );
+
+    return jsonResponse(
+      {
+        ok: true,
+        config: validated.config,
         updatedAt,
         updatedBy: auth.id,
         updatedByName: auth.fullName || auth.username,

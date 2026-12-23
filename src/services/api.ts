@@ -14,6 +14,7 @@ import { resolveApiUrl } from '../config/runtime';
 import type { ThemeApiResponse, ThemeConfig } from '../theme/ThemeConfig';
 import type { FontApiResponse, FontConfig } from '../theme/fontEngine';
 import type { DynamicPageRecord, DynamicPageSummary, MediaFileItem, PageBlock } from '../types/cms';
+import type { HomepageApiResponse, HomepageConfig } from '../types/homepage';
 
 export interface ProductQueryParams {
   q?: string;
@@ -177,6 +178,17 @@ export const api = {
     apiFetch<{ order: OrderSummary }>(
       `/api/v1/orders/${encodeURIComponent(orderNumber)}?phone=${encodeURIComponent(phone)}`
     ),
+
+  confirmWalletTransfer: (orderNumber: string, phone: string, walletReference?: string) =>
+    apiFetch<{
+      ok: boolean;
+      paymentStatus: string;
+      walletTransferred: boolean;
+      walletReference: string;
+    }>(`/api/v1/orders/${encodeURIComponent(orderNumber)}/wallet-transfer`, {
+      method: 'POST',
+      body: JSON.stringify({ phone, walletReference }),
+    }),
 
   sendChat: (payload: {
     message: string;
@@ -1049,6 +1061,16 @@ export const api = {
   adminUpdateFonts: (config: FontConfig, csrfToken: string | null) =>
     apiFetch<{ ok: boolean } & FontApiResponse>(
       '/api/v1/admin/fonts',
+      { method: 'PUT', body: JSON.stringify(config) },
+      csrfToken
+    ),
+
+  // Homepage Manager (public GET, admin GET/PUT protected by settings:write)
+  getHomepage: () => apiFetch<HomepageApiResponse>('/api/v1/homepage', { cache: 'no-store' }),
+  adminGetHomepage: () => apiFetch<HomepageApiResponse>('/api/v1/admin/homepage', { cache: 'no-store' }),
+  adminUpdateHomepage: (config: HomepageConfig, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean } & HomepageApiResponse>(
+      '/api/v1/admin/homepage',
       { method: 'PUT', body: JSON.stringify(config) },
       csrfToken
     ),

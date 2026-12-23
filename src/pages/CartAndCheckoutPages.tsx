@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, CheckCircle2, Minus, Plus, Printer, Trash2 } from 'lucide-react';
+import { AlertCircle, Check, CheckCircle2, Copy, Minus, Plus, Printer, Smartphone, Trash2 } from 'lucide-react';
 import { SafeImage } from '../components/SafeImage';
 import { useStore } from '../context/StoreContext';
 import { api } from '../services/api';
@@ -212,7 +212,9 @@ export function CheckoutPage() {
   const initialCoupon = new URLSearchParams(search).get('coupon') || '';
 
   const codEnabled = settings.payment_config?.codEnabled !== false;
+  const walletEnabled = settings.payment_config?.walletEnabled !== false;
   const bankEnabled = settings.payment_config?.bankTransferEnabled !== false;
+  const walletNumber = settings.payment_config?.walletNumber?.trim() || '01287556215';
 
   const [shippingOptions, setShippingOptions] = useState<ShippingOption[]>([]);
   const [countryCode, setCountryCode] = useState('EG');
@@ -223,9 +225,12 @@ export function CheckoutPage() {
   const [address, setAddress] = useState('');
   const [postalCode, setPostalCode] = useState('');
   const [notes, setNotes] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<'cod' | 'bank_transfer'>(
-    codEnabled ? 'cod' : 'bank_transfer'
+  const [paymentMethod, setPaymentMethod] = useState<'cod' | 'wallet' | 'bank_transfer'>(
+    codEnabled ? 'cod' : walletEnabled ? 'wallet' : 'bank_transfer'
   );
+  const [walletTransferred, setWalletTransferred] = useState(false);
+  const [walletReference, setWalletReference] = useState('');
+  const [copiedWallet, setCopiedWallet] = useState(false);
   const [rxConsent, setRxConsent] = useState(false);
   const [couponCode, setCouponCode] = useState(initialCoupon);
   const [couponDiscountPiastres, setCouponDiscountPiastres] = useState(0);
@@ -238,12 +243,21 @@ export function CheckoutPage() {
   );
 
   useEffect(() => {
-    if (!codEnabled && bankEnabled && paymentMethod === 'cod') {
-      setPaymentMethod('bank_transfer');
-    } else if (!bankEnabled && codEnabled && paymentMethod === 'bank_transfer') {
-      setPaymentMethod('cod');
+    const enabled: Array<'cod' | 'wallet' | 'bank_transfer'> = [];
+    if (codEnabled) enabled.push('cod');
+    if (walletEnabled) enabled.push('wallet');
+    if (bankEnabled) enabled.push('bank_transfer');
+    if (enabled.length > 0 && !enabled.includes(paymentMethod)) {
+      setPaymentMethod(enabled[0]);
     }
-  }, [codEnabled, bankEnabled, paymentMethod]);
+  }, [codEnabled, walletEnabled, bankEnabled, paymentMethod]);
+
+  const handleCopyWallet = () => {
+    navigator.clipboard?.writeText(walletNumber).catch(() => {});
+    setCopiedWallet(true);
+    toast(t.checkout.walletCopied, 'success');
+    window.setTimeout(() => setCopiedWallet(false), 1800);
+  };
 
   const hasPrescription = useMemo(
     () => cart.some((i) => Boolean(i.prescription) || i.productType === 'prescription_lens'),
@@ -330,7 +344,7 @@ export function CheckoutPage() {
       setError(t.checkout.rxConsentError);
       return;
     }
-    if (!codEnabled && !bankEnabled) {
+    if (!codEnabled && !walletEnabled && !bankEnabled) {
       setError(locale === 'ar' ? 'لا توجد طريقة دفع مفعّلة حالياً.' : 'No payment method is currently enabled.');
       return;
     }
@@ -347,6 +361,8 @@ export function CheckoutPage() {
           postalCode: postalCode.trim(),
           notes: notes.trim(),
           paymentMethod,
+          walletTransferred: paymentMethod === 'wallet' ? walletTransferred : undefined,
+          walletReference: paymentMethod === 'wallet' ? walletReference.trim() : undefined,
           couponCode: couponCode.trim(),
           prescriptionConsent: hasPrescription ? rxConsent : false,
           idempotencyKey,
@@ -502,7 +518,7 @@ export function CheckoutPage() {
 
           <div className="space-y-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-6">
             <h2 className="font-display text-2xl font-medium">{t.checkout.paymentMethod}</h2>
-            {!codEnabled && !bankEnabled && (
+            {!codEnabled && !walletEnabled && !bankEnabled && (
               <p className="rounded-md bg-[var(--color-danger-bg)] p-3 text-xs text-[var(--color-danger)]">
                 {locale === 'ar'
                   ? 'طرق الدفع غير مفعّلة حالياً من إعدادات المتجر.'
@@ -525,6 +541,88 @@ export function CheckoutPage() {
                 <div>
                   <p className="text-sm font-medium">{t.checkout.cod}</p>
                   <p className="text-xs text-[var(--color-text-muted)]">{t.checkout.codDesc}</p>
+                </div>
+              </label>
+            )}
+            {walletEnabled && (
+              <label
+                className={`flex cursor-pointer items-start gap-3 rounded-lg border p-4 ${
+                  paymentMethod === 'wallet' ? 'border-[var(--color-primary)] bg-[var(--color-bg)]' : 'border-[var(--color-border)]'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="pay"
+                  checked={paymentMethod === 'wallet'}
+                  onChange={() => setPaymentMethod('wallet')}
+                  className="mt-1 accent-[var(--color-primary)]"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Smartphone className="h-4 w-4 text-[var(--color-primary)]" />
+                    <p className="text-sm font-medium">{t.checkout.wallet}</p>
+                    {walletTransferred && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                        <Check className="h-3 w-3" />
+                        {t.checkout.walletTransferredBadge}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-[var(--color-text-muted)]">{t.checkout.walletDesc}</p>
+                  {paymentMethod === 'wallet' && (
+                    <div className="mt-3 space-y-3 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] p-3.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2.5">
+                        <div>
+                          <span className="block text-[11px] text-[var(--color-text-muted)]">
+                            {t.checkout.walletNumberLabel}
+                          </span>
+                          <span dir="ltr" className="font-mono text-base font-bold tracking-wider text-[var(--color-text)]">
+                            {walletNumber}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleCopyWallet}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--color-primary)] px-3 py-1.5 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-soft)]"
+                        >
+                          {copiedWallet ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                          <span>{copiedWallet ? t.checkout.walletCopied : t.checkout.walletCopyBtn}</span>
+                        </button>
+                      </div>
+
+                      <p className="text-[var(--color-text-muted)]">
+                        {locale === 'ar'
+                          ? settings.payment_config?.walletInstructionsAr ||
+                            `قم بتحويل إجمالي المبلغ (${formatEGP(totalPiastres, locale)}) إلى الرقم ${walletNumber} ثم فعّل خيار "تم التحويل".`
+                          : settings.payment_config?.walletInstructionsEn ||
+                            `Transfer the total (${formatEGP(totalPiastres, locale)}) to ${walletNumber}, then confirm "Transferred".`}
+                      </p>
+
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-[var(--color-text-muted)]">
+                          {t.checkout.walletRefLabel}
+                        </label>
+                        <input
+                          type="text"
+                          dir="ltr"
+                          value={walletReference}
+                          onChange={(e) => setWalletReference(e.target.value)}
+                          placeholder={t.checkout.walletRefPlaceholder}
+                          className="w-full rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 text-xs font-mono focus:border-[var(--color-primary)] focus:outline-none"
+                        />
+                      </div>
+
+                      <label className="flex cursor-pointer items-center gap-2.5 rounded-md border border-emerald-600/40 bg-emerald-600/10 px-3 py-2.5 font-medium text-[var(--color-text)]">
+                        <input
+                          type="checkbox"
+                          checked={walletTransferred}
+                          onChange={(e) => setWalletTransferred(e.target.checked)}
+                          className="h-4 w-4 accent-emerald-600"
+                        />
+                        <span>{t.checkout.walletTransferredCheckbox}</span>
+                      </label>
+                    </div>
+                  )}
                 </div>
               </label>
             )}
@@ -662,7 +760,7 @@ export function CheckoutPage() {
 }
 
 export function OrderConfirmationPage({ orderNumber }: { orderNumber: string }) {
-  const { locale, t, lastOrder, navigate, settings } = useStore();
+  const { locale, t, lastOrder, navigate, settings, toast } = useStore();
   const [phoneVerify, setPhoneVerify] = useState('');
   const [lookedUp, setLookedUp] = useState<OrderSummary | null>(
     lastOrder && (lastOrder.orderNumber === orderNumber || lastOrder.order_number === orderNumber)
@@ -670,6 +768,9 @@ export function OrderConfirmationPage({ orderNumber }: { orderNumber: string }) 
       : null
   );
   const [verifyErr, setVerifyErr] = useState('');
+  const [walletRefInput, setWalletRefInput] = useState('');
+  const [confirmingWallet, setConfirmingWallet] = useState(false);
+  const [copiedWallet, setCopiedWallet] = useState(false);
 
   const handleLookup = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -710,12 +811,56 @@ export function OrderConfirmationPage({ orderNumber }: { orderNumber: string }) 
   const shippingP = lookedUp.shippingPiastres ?? lookedUp.shipping_piastres ?? 0;
   const totalP = lookedUp.totalPiastres ?? lookedUp.total_piastres ?? 0;
   const payMethod = lookedUp.paymentMethod || lookedUp.payment_method || 'cod';
-  const payStatusKey = (lookedUp.paymentStatus || lookedUp.payment_status || 'pending') as keyof typeof t.checkout.paymentStatusLabels;
-  const payStatusLabel = t.checkout.paymentStatusLabels[payStatusKey] || String(payStatusKey);
+  const rawPayStatus = String(lookedUp.paymentStatus || lookedUp.payment_status || 'pending');
+  const payStatusKey = rawPayStatus as keyof typeof t.checkout.paymentStatusLabels;
+  const isWalletOrder = payMethod === 'wallet';
+  const isWalletTransferred = isWalletOrder && (Boolean(lookedUp.walletTransferred) || rawPayStatus === 'paid');
+  const walletNumber = settings.payment_config?.walletNumber?.trim() || '01287556215';
+  const payStatusLabel = isWalletOrder
+    ? rawPayStatus === 'paid'
+      ? t.checkout.walletVerifiedBadge
+      : isWalletTransferred
+      ? t.checkout.walletTransferredBadge
+      : rawPayStatus === 'failed' || rawPayStatus === 'refunded'
+      ? t.checkout.paymentStatusLabels[payStatusKey] || rawPayStatus
+      : t.checkout.walletAwaitingBadge
+    : t.checkout.paymentStatusLabels[payStatusKey] || rawPayStatus;
+
   const bankInstructions =
     lookedUp.paymentInstructions ||
     (locale === 'ar' ? settings.payment_config?.instructionsAr : settings.payment_config?.instructionsEn) ||
     '';
+
+  const handleConfirmWalletTransferred = async () => {
+    const verifyPhone = (lookedUp.phone || phoneVerify || '').trim();
+    if (!verifyPhone) {
+      toast(
+        locale === 'ar' ? 'يرجى تأكيد رقم الهاتف أولاً.' : 'Please verify your phone number first.',
+        'error'
+      );
+      return;
+    }
+    setConfirmingWallet(true);
+    try {
+      const res = await api.confirmWalletTransfer(orderNumber, verifyPhone, walletRefInput.trim());
+      setLookedUp((prev) =>
+        prev
+          ? {
+              ...prev,
+              paymentStatus: res.paymentStatus,
+              payment_status: res.paymentStatus,
+              walletTransferred: res.walletTransferred,
+              walletReference: res.walletReference,
+            }
+          : prev
+      );
+      toast(t.checkout.walletTransferredBadge, 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to confirm transfer', 'error');
+    } finally {
+      setConfirmingWallet(false);
+    }
+  };
 
   return (
     <div className="mx-auto max-w-2xl px-4 py-16 sm:px-6">
@@ -736,11 +881,101 @@ export function OrderConfirmationPage({ orderNumber }: { orderNumber: string }) 
             <span>
               {t.checkout.orderStatus}: <strong className="uppercase text-[var(--color-text)]">{lookedUp.status}</strong>
             </span>
-            <span>
-              {t.checkout.paymentStatus}: <strong className="text-[var(--color-text)]">{payStatusLabel}</strong>
+            <span className="inline-flex items-center gap-1.5">
+              {t.checkout.paymentStatus}:{' '}
+              <strong
+                className={
+                  isWalletTransferred
+                    ? 'inline-flex items-center gap-1 rounded-full bg-emerald-600/15 px-2.5 py-0.5 font-semibold text-emerald-700 dark:text-emerald-300'
+                    : 'text-[var(--color-text)]'
+                }
+              >
+                {isWalletTransferred && <Check className="h-3 w-3" />}
+                {payStatusLabel}
+              </strong>
             </span>
           </div>
         </div>
+
+        {isWalletOrder && (
+          <div className="mt-6 space-y-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] p-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold text-[var(--color-text)]">
+                <Smartphone className="h-4 w-4 text-[var(--color-primary)]" />
+                <span>{t.checkout.walletInstructionsTitle}</span>
+              </div>
+              {isWalletTransferred && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600/15 px-2.5 py-0.5 font-semibold text-emerald-700 dark:text-emerald-300">
+                  <Check className="h-3 w-3" />
+                  {rawPayStatus === 'paid' ? t.checkout.walletVerifiedBadge : t.checkout.walletTransferredBadge}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2">
+              <div>
+                <span className="block text-[11px] text-[var(--color-text-muted)]">
+                  {t.checkout.walletNumberLabel}
+                </span>
+                <span dir="ltr" className="font-mono text-base font-bold text-[var(--color-text)]">
+                  {walletNumber}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(walletNumber).catch(() => {});
+                  setCopiedWallet(true);
+                  toast(t.checkout.walletCopied, 'success');
+                  window.setTimeout(() => setCopiedWallet(false), 1800);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[var(--color-primary)] px-3 py-1.5 text-xs font-medium text-[var(--color-text)]"
+              >
+                {copiedWallet ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                <span>{copiedWallet ? t.checkout.walletCopied : t.checkout.walletCopyBtn}</span>
+              </button>
+            </div>
+
+            {lookedUp.walletReference && (
+              <p className="text-[var(--color-text-muted)]">
+                <strong>{locale === 'ar' ? 'مرجع التحويل:' : 'Transfer Ref:'}</strong>{' '}
+                <span dir="ltr" className="font-mono">{lookedUp.walletReference}</span>
+              </p>
+            )}
+
+            {isWalletTransferred ? (
+              <p className="text-emerald-700 dark:text-emerald-300">
+                {locale === 'ar'
+                  ? rawPayStatus === 'paid'
+                    ? 'تم التحويل وتأكيد استلام المبلغ بنجاح.'
+                    : 'تم تسجيل حالة الدفع: تم التحويل. سيقوم فريقنا بمراجعة التحويل وتأكيد الطلب قريباً.'
+                  : rawPayStatus === 'paid'
+                  ? 'Transfer verified and confirmed.'
+                  : 'Marked as Transferred. Our team will verify your transfer shortly.'}
+              </p>
+            ) : (
+              <div className="space-y-2 pt-1">
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={walletRefInput}
+                  onChange={(e) => setWalletRefInput(e.target.value)}
+                  placeholder={t.checkout.walletRefPlaceholder}
+                  className="w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-xs font-mono"
+                />
+                <button
+                  type="button"
+                  disabled={confirmingWallet}
+                  onClick={handleConfirmWalletTransferred}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  <Check className="h-4 w-4" />
+                  <span>{confirmingWallet ? '...' : t.checkout.walletConfirmBtn}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         {payMethod === 'bank_transfer' && bankInstructions && (
           <div className="mt-6 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] p-4 text-xs text-[var(--color-text-muted)]">
