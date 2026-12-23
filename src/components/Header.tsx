@@ -4,7 +4,7 @@ import { useStore } from '../context/StoreContext';
 import { api } from '../services/api';
 import type { Product } from '../types/store';
 import { formatEGP } from '../utils/money';
-import { SafeImage } from './SafeImage';
+import { AutoCarousel, getProductImages } from './AutoCarousel';
 
 export function Header() {
   const { locale, toggleLocale, t, navigate, path, cartCount, setCartOpen, wishlist, settings, navPages } = useStore();
@@ -294,10 +294,12 @@ export function Header() {
                           }}
                           className="glow-card-hover flex items-center gap-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-2.5 text-start transition-colors hover:bg-[var(--color-surface-soft)]"
                         >
-                          <SafeImage
-                            src={p.image_url}
+                          <AutoCarousel
+                            images={getProductImages(p)}
+                            interval={3000}
                             alt={locale === 'ar' ? p.name_ar : p.name_en}
-                            className="h-14 w-16 shrink-0 rounded object-cover"
+                            className="h-14 w-16 shrink-0 rounded"
+                            imgClassName="object-cover"
                           />
                           <div className="min-w-0">
                             <p className="truncate text-xs text-[var(--color-primary)]">

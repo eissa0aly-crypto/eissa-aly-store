@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Check, CheckCircle2, Copy, Minus, Plus, Printer, Smartphone, Trash2 } from 'lucide-react';
-import { SafeImage } from '../components/SafeImage';
+import { AutoCarousel } from '../components/AutoCarousel';
 import { useStore } from '../context/StoreContext';
 import { api } from '../services/api';
 import type { OrderSummary, ShippingOption } from '../types/store';
@@ -97,10 +97,12 @@ export function CartPage() {
         <div className="divide-y divide-[var(--color-border)] border-y border-[var(--color-border)] lg:col-span-8">
           {cart.map((item) => (
             <div key={item.key} className="flex gap-5 py-6">
-              <SafeImage
-                src={item.imageUrl}
+              <AutoCarousel
+                images={item.imageUrl ? [item.imageUrl] : []}
+                interval={3000}
                 alt={locale === 'ar' ? item.nameAr : item.nameEn}
-                className="h-24 w-28 shrink-0 rounded-lg bg-[var(--color-surface-soft)] object-cover"
+                className="h-24 w-28 shrink-0 rounded-lg bg-[var(--color-surface-soft)]"
+                imgClassName="object-cover"
               />
               <div className="flex flex-1 flex-col">
                 <div className="flex items-start justify-between gap-4">

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowLeft, ArrowRight, Heart, Minus, Plus, Share2, Glasses, AlertCircle } from 'lucide-react';
 import { PrescriptionWizard } from '../components/PrescriptionWizard';
 import { ProductCard } from '../components/ProductCard';
+import { AutoCarousel } from '../components/AutoCarousel';
 import { SafeImage } from '../components/SafeImage';
 import { useStore } from '../context/StoreContext';
 import { api } from '../services/api';
@@ -29,7 +30,7 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
   const [related, setRelated] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [activeImage, setActiveImage] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
   const [selectedVariant, setSelectedVariant] = useState<ProductVariant | null>(null);
   const [quantity, setQuantity] = useState(1);
   const [rxOpen, setRxOpen] = useState(false);
@@ -51,7 +52,7 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
         setImages(res.images || []);
         setVariants(res.variants);
         setRelated(res.related);
-        setActiveImage(res.images?.[0]?.url || res.product.image_url);
+        setActiveIndex(0);
         setSelectedVariant(res.variants[0] ?? null);
         recordRecentlyViewed(res.product);
       })
@@ -102,7 +103,12 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
   const description = locale === 'ar' ? product.description_ar : product.description_en;
   const brandName = locale === 'ar' ? product.brand_name_ar || product.brand_name_en : product.brand_name_en;
   const isHouse = product.brand_slug === 'eissa-aly' || product.brand_type === 'private_label';
-  const gallery = images.length > 0 ? images.map((im) => im.url) : [product.image_url];
+  const gallery =
+    images.length > 0
+      ? images.map((im) => im.url).filter(Boolean)
+      : product.image_url
+      ? [product.image_url]
+      : [];
   const displayPricePiastres = selectedVariant ? selectedVariant.price_piastres : product.price_piastres;
   const availableStock = selectedVariant ? selectedVariant.stock : product.stock;
   const wishlisted = isWishlisted(product.id);
@@ -169,11 +175,15 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
         {/* Sticky Gallery */}
         <div className="lg:col-span-7">
           <div className="overflow-hidden rounded-xl bg-[var(--color-surface-soft)]">
-            <SafeImage
-              src={activeImage || product.image_url}
+            <AutoCarousel
+              images={gallery}
+              interval={3000}
               alt={name}
               loading="eager"
-              className="aspect-[4/3] w-full object-cover"
+              activeIndex={activeIndex}
+              onIndexChange={setActiveIndex}
+              className="aspect-[4/3] w-full"
+              imgClassName="object-cover"
             />
           </div>
           {gallery.length > 1 && (
@@ -182,9 +192,9 @@ export function ProductDetailPage({ idOrSlug }: { idOrSlug: string }) {
                 <button
                   key={`${img}-${i}`}
                   type="button"
-                  onClick={() => setActiveImage(img)}
+                  onClick={() => setActiveIndex(i)}
                   className={`h-20 w-24 shrink-0 overflow-hidden rounded-md border transition-colors ${
-                    activeImage === img ? 'border-[var(--color-primary)]' : 'border-[var(--color-border)]'
+                    activeIndex === i ? 'border-[var(--color-primary)]' : 'border-[var(--color-border)]'
                   }`}
                 >
                   <SafeImage src={img} alt={`${name} ${i + 1}`} className="h-full w-full object-cover" />

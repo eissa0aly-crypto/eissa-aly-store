@@ -76,12 +76,6 @@ const migration0011Sql = fs.readFileSync(
 );
 sqlite.exec(migration0011Sql);
 
-const migration0012Sql = fs.readFileSync(
-  path.resolve(process.cwd(), 'migrations', '0012_wallet_payment.sql'),
-  'utf-8'
-);
-sqlite.exec(migration0012Sql);
-
 // Idempotently apply additive columns from migrations/0003_additive_columns.sql
 const additive0003Columns: Array<[string, string, string]> = [
   ['products', 'sku', "TEXT DEFAULT ''"],
@@ -118,6 +112,12 @@ if (existingBrands.cnt === 0) {
   const seedSql = fs.readFileSync(path.resolve(process.cwd(), 'seed.sql'), 'utf-8');
   sqlite.exec(seedSql);
 }
+
+const migration0012Sql = fs.readFileSync(
+  path.resolve(process.cwd(), 'migrations', '0012_wallet_payment.sql'),
+  'utf-8'
+);
+sqlite.exec(migration0012Sql);
 
 function normalizeSqlParams(values: unknown[]): SQLInputValue[] {
   return values.map((v) => {

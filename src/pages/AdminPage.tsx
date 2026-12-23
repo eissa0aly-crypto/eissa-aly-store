@@ -49,6 +49,7 @@ import { FontSettings } from '../admin/pages/FontSettings';
 import { MediaManager } from '../admin/pages/MediaManager';
 import { PagesManager } from '../admin/pages/PagesManager';
 import { HomepageSettings } from '../admin/pages/HomepageSettings';
+import { AutoCarousel, getProductImages } from '../components/AutoCarousel';
 import { MediaPickerModal } from '../components/MediaPickerModal';
 import { useStore } from '../context/StoreContext';
 import { api, type ApiError } from '../services/api';
@@ -1110,7 +1111,13 @@ export function AdminPage() {
                       <tr key={p.id}>
                         <td className="px-4 py-3">
                           <div className="flex items-center gap-3">
-                            <img src={p.image_url} alt="" className="h-9 w-12 rounded object-cover bg-[#EFECE6]" />
+                            <AutoCarousel
+                              images={getProductImages(p)}
+                              interval={3000}
+                              alt={locale === 'ar' ? p.name_ar : p.name_en}
+                              className="h-9 w-12 shrink-0 rounded bg-[#EFECE6]"
+                              imgClassName="object-cover"
+                            />
                             <span className="font-medium text-[#141412]">{locale === 'ar' ? p.name_ar : p.name_en}</span>
                           </div>
                         </td>

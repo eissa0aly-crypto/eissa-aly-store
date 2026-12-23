@@ -61,7 +61,7 @@ export function HomeCarousel({ carousel, locale, onNavigate }: HomeCarouselProps
     ) {
       return;
     }
-    const ms = Math.min(15000, Math.max(1000, Number(carousel.interval_ms) || 5000));
+    const ms = Math.min(15000, Math.max(1000, Number(carousel.interval_ms) || 4000));
     const timer = window.setInterval(() => {
       setActiveIndex((prev) => {
         const next = (prev + 1) % slides.length;

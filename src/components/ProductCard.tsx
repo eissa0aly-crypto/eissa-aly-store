@@ -2,7 +2,7 @@ import { Heart, Plus } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import type { Product } from '../types/store';
 import { formatEGP } from '../utils/money';
-import { SafeImage } from './SafeImage';
+import { AutoCarousel, getProductImages } from './AutoCarousel';
 
 interface ProductCardProps {
   product: Product;
@@ -50,10 +50,12 @@ export function ProductCard({ product }: ProductCardProps) {
       className="group glow-card-hover flex h-full cursor-pointer flex-col rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 hover:-translate-y-0.5"
     >
       <div className="relative aspect-[4/3] w-full overflow-hidden rounded-lg bg-[var(--color-surface-soft)]">
-        <SafeImage
-          src={product.image_url}
+        <AutoCarousel
+          images={getProductImages(product)}
+          interval={3000}
           alt={name}
-          className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
+          className="h-full w-full"
+          imgClassName="object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
         />
 
         <button

@@ -3,7 +3,7 @@ import { MessageSquare, Send, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { api } from '../services/api';
 import { formatEGP } from '../utils/money';
-import { SafeImage } from './SafeImage';
+import { AutoCarousel, getProductImages } from './AutoCarousel';
 
 interface ChatMsg {
   role: 'user' | 'assistant';
@@ -124,10 +124,12 @@ export function GroqAssistant() {
                         }}
                         className="glow-card-hover flex w-full items-center gap-2.5 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] p-2 text-start hover:bg-[var(--color-surface-soft)]"
                       >
-                        <SafeImage
-                          src={prod.image_url}
+                        <AutoCarousel
+                          images={getProductImages(prod)}
+                          interval={3000}
                           alt={locale === 'ar' ? prod.name_ar : prod.name_en}
-                          className="h-10 w-12 shrink-0 rounded object-cover"
+                          className="h-10 w-12 shrink-0 rounded"
+                          imgClassName="object-cover"
                         />
                         <div className="min-w-0">
                           <p className="truncate text-[11px] font-medium text-[var(--color-text)]">

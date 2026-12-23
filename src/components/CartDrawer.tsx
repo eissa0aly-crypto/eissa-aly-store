@@ -4,7 +4,7 @@ import { useStore } from '../context/StoreContext';
 import { api } from '../services/api';
 import type { ShippingOption } from '../types/store';
 import { formatEGP } from '../utils/money';
-import { SafeImage } from './SafeImage';
+import { AutoCarousel } from './AutoCarousel';
 
 export function CartDrawer() {
   const { locale, t, cart, cartOpen, setCartOpen, cartSubtotalPiastres, updateCartQty, removeFromCart, navigate } = useStore();
@@ -74,10 +74,12 @@ export function CartDrawer() {
             <ul className="divide-y divide-[var(--color-border)]">
               {cart.map((item) => (
                 <li key={item.key} className="flex gap-4 py-4">
-                  <SafeImage
-                    src={item.imageUrl}
+                  <AutoCarousel
+                    images={item.imageUrl ? [item.imageUrl] : []}
+                    interval={3000}
                     alt={locale === 'ar' ? item.nameAr : item.nameEn}
-                    className="h-20 w-24 shrink-0 rounded-md object-cover bg-[var(--color-surface-soft)]"
+                    className="h-20 w-24 shrink-0 rounded-md bg-[var(--color-surface-soft)]"
+                    imgClassName="object-cover"
                   />
                   <div className="flex min-w-0 flex-1 flex-col">
                     <div className="flex items-start justify-between gap-2">
