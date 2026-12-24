@@ -137,6 +137,8 @@ export interface ExtractedRxFields {
 export interface PrescriptionExtractResponse {
   ok: boolean;
   configured: boolean;
+  provider?: 'workers_ai' | 'groq';
+  reason?: string;
   fields: ExtractedRxFields;
   confidence: 'high' | 'medium' | 'low';
   warnings: string[];

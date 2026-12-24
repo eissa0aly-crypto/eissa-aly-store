@@ -8,8 +8,8 @@ import {
   writeAuditLog,
 } from './auth';
 import { signPrescriptionAccessToken } from './crypto';
-import { runGroqVisionRxExtraction } from './groq';
 import { readCachedIntegrationKeyFromKV } from './integrations';
+import { runRxVisionExtraction } from './rxVision';
 import { readR2Object, storePrivatePrescriptionFile } from './storage/r2';
 import { sniffFileMagicBytes } from './validation';
 import {
@@ -1259,15 +1259,18 @@ export async function handlePrescriptionAndOtpRoutes(
     if (!body) return errorResponse('Invalid JSON body.', 400, requestId, corsOrigin);
     const preferredLang: 'ar' | 'en' = body.lang === 'en' ? 'en' : 'ar';
 
-    // Check Groq configuration early so callers get a clean "not configured" response without reading large images
+    // Check available vision providers early (Workers AI binding OR Groq keys)
     const kvGroq = await readCachedIntegrationKeyFromKV(env.CATALOG_CACHE, env, 'groq');
     const resolvedGroqKeys = kvGroq?.apiKey || env.GROQ_KEYS;
-    if (!resolvedGroqKeys || resolvedGroqKeys.trim().length < 10) {
+    const hasWorkersAi = Boolean(env.AI);
+    const hasGroq = Boolean(resolvedGroqKeys && resolvedGroqKeys.trim().length >= 10);
+    if (!hasWorkersAi && !hasGroq) {
       return jsonResponse(
         {
           ok: false,
           configured: false,
-          errorCode: 'GROQ_NOT_CONFIGURED',
+          reason: 'no_provider_configured',
+          errorCode: 'VISION_NOT_CONFIGURED',
           error:
             preferredLang === 'ar'
               ? 'ميزة الاستخراج التلقائي غير مفعّلة حالياً على الخادم. يمكنك إدخال بيانات الكشف يدوياً.'
@@ -1429,8 +1432,9 @@ export async function handlePrescriptionAndOtpRoutes(
     }
 
     const imageDataUrl = `data:${imageMime};base64,${bytesToBase64(imageBytes)}`;
-    const result = await runGroqVisionRxExtraction({
+    const result = await runRxVisionExtraction(env, {
       imageDataUrl,
+      imageBytes,
       preferredLang,
       groqKeysRaw: resolvedGroqKeys,
       kv: env.CATALOG_CACHE,
@@ -1441,6 +1445,8 @@ export async function handlePrescriptionAndOtpRoutes(
         {
           ok: false,
           configured: result.configured,
+          provider: result.provider,
+          reason: result.reason,
           errorCode: result.errorCode,
           error: result.error,
           fields: result.fields,
@@ -1457,6 +1463,7 @@ export async function handlePrescriptionAndOtpRoutes(
       {
         ok: true,
         configured: true,
+        provider: result.provider,
         fields: result.fields,
         confidence: result.confidence,
         warnings: result.warnings,

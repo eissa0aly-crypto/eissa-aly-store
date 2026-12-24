@@ -1107,7 +1107,7 @@ describe('Prescriptions & Multi-Channel OTP System', () => {
     expect(noKeyRes.status).toBe(503);
     const noKeyData = (await noKeyRes.json()) as { configured: boolean; errorCode: string };
     expect(noKeyData.configured).toBe(false);
-    expect(noKeyData.errorCode).toBe('GROQ_NOT_CONFIGURED');
+    expect(noKeyData.errorCode).toBe('VISION_NOT_CONFIGURED');
 
     // 3. Authenticated with mocked Groq Vision response -> returns parsed fields, never auto-saves
     const { env, ctx, sqlite } = createTestEnv({ GROQ_KEYS: 'gsk_super_secret_test_key_123456' });
@@ -1268,5 +1268,169 @@ describe('Prescriptions & Multi-Channel OTP System', () => {
     expect(failRes.status).toBe(429);
     const failText = await failRes.text();
     expect(failText).not.toContain('gsk_another_secret_key_9999999');
+  });
+
+  it('uses Cloudflare Workers AI first for Rx extraction, falls back to Groq on model error, and degrades gracefully', async () => {
+    const pngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+      0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+      0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+      0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+      0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+      0x42, 0x60, 0x82,
+    ]);
+    const pngDataUrl = `data:image/png;base64,${Buffer.from(pngBytes).toString('base64')}`;
+
+    // 1. Workers AI succeeds -> returns configured: true, provider: 'workers_ai', parsed fields (and never calls Groq)
+    const fetchSpy = vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('Groq should not be called when Workers AI succeeds');
+      })
+    );
+    const aiRunOk = vi.fn(async () => ({
+      response: JSON.stringify({
+        fields: {
+          prescription_type: 'glasses',
+          od_sphere: '-3.25',
+          od_cylinder: '-0.50',
+          od_axis: '90',
+          os_sphere: '-2.75',
+          ipd: '64',
+          doctor_name: 'Dr. Hany',
+        },
+        confidence: 'high',
+        warnings: [],
+      }),
+    }));
+    const envAi = createTestEnv({
+      AI: { run: aiRunOk },
+      GROQ_KEYS: 'gsk_fallback_should_not_run_123456',
+    });
+    const tokAi = await signVerificationToken(
+      { sid: 'ext-cfai', phone: '+201055566677', channel: 'sms' },
+      envAi.env.SESSION_JWT_SECRET!,
+      3600
+    );
+    const aiRes = await worker.fetch(
+      new Request(`${BASE}/api/v1/prescriptions/extract`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Rx-Token': tokAi },
+        body: JSON.stringify({ imageBase64: pngDataUrl, lang: 'en' }),
+      }),
+      envAi.env,
+      envAi.ctx
+    );
+    expect(aiRes.status).toBe(200);
+    const aiData = (await aiRes.json()) as {
+      ok: boolean;
+      configured: boolean;
+      provider: string;
+      fields: { od_sphere: string; os_sphere: string; ipd: string; doctor_name: string };
+      confidence: string;
+    };
+    expect(aiData.ok).toBe(true);
+    expect(aiData.configured).toBe(true);
+    expect(aiData.provider).toBe('workers_ai');
+    expect(aiData.fields.od_sphere).toBe('-3.25');
+    expect(aiData.fields.os_sphere).toBe('-2.75');
+    expect(aiData.fields.ipd).toBe('64');
+    expect(aiData.fields.doctor_name).toBe('Dr. Hany');
+    expect(aiData.confidence).toBe('high');
+    expect(aiRunOk).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toBeDefined();
+
+    // 2. Workers AI throws model-not-found -> falls back to Groq Vision and returns provider: 'groq'
+    const aiRunMissing = vi.fn(async () => {
+      throw new Error('5007: No such model');
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    fields: {
+                      prescription_type: 'contacts',
+                      contact_lens_brand: 'Acuvue',
+                      od_contact_power: '-2.00',
+                      os_contact_power: '-2.25',
+                    },
+                    confidence: 'medium',
+                    warnings: ['Check base curve on box.'],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      )
+    );
+    const envFallback = createTestEnv({
+      AI: { run: aiRunMissing },
+      GROQ_KEYS: 'gsk_fallback_key_enabled_123456',
+    });
+    const tokFallback = await signVerificationToken(
+      { sid: 'ext-fb', phone: '+201055566688', channel: 'sms' },
+      envFallback.env.SESSION_JWT_SECRET!,
+      3600
+    );
+    const fbRes = await worker.fetch(
+      new Request(`${BASE}/api/v1/prescriptions/extract`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Rx-Token': tokFallback },
+        body: JSON.stringify({ imageBase64: pngDataUrl, lang: 'en' }),
+      }),
+      envFallback.env,
+      envFallback.ctx
+    );
+    expect(fbRes.status).toBe(200);
+    const fbData = (await fbRes.json()) as {
+      ok: boolean;
+      configured: boolean;
+      provider: string;
+      fields: { contact_lens_brand: string; od_contact_power: string };
+    };
+    expect(fbData.ok).toBe(true);
+    expect(fbData.configured).toBe(true);
+    expect(fbData.provider).toBe('groq');
+    expect(fbData.fields.contact_lens_brand).toBe('Acuvue');
+    expect(fbData.fields.od_contact_power).toBe('-2.00');
+    expect(aiRunMissing).toHaveBeenCalledTimes(3); // Tried all 3 Workers AI models before falling back
+
+    // 3. Workers AI model-not-found AND Groq vision models unavailable -> graceful configured: false (503)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ error: { message: 'model not found' } }), { status: 404 }))
+    );
+    const envNoneAvail = createTestEnv({
+      AI: { run: aiRunMissing },
+      GROQ_KEYS: 'gsk_text_only_account_123456',
+    });
+    const tokNoneAvail = await signVerificationToken(
+      { sid: 'ext-none', phone: '+201055566699', channel: 'sms' },
+      envNoneAvail.env.SESSION_JWT_SECRET!,
+      3600
+    );
+    const noneRes = await worker.fetch(
+      new Request(`${BASE}/api/v1/prescriptions/extract`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Rx-Token': tokNoneAvail },
+        body: JSON.stringify({ imageBase64: pngDataUrl, lang: 'en' }),
+      }),
+      envNoneAvail.env,
+      envNoneAvail.ctx
+    );
+    expect(noneRes.status).toBe(503);
+    const noneData = (await noneRes.json()) as { configured: boolean; reason: string };
+    expect(noneData.configured).toBe(false);
+    expect(noneData.reason).toBe('no_vision_model_available');
   });
 });

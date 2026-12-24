@@ -55,11 +55,16 @@ export interface AssetsBinding {
   fetch(request: Request): Promise<Response>;
 }
 
+export interface WorkersAiBinding {
+  run(model: string, input: Record<string, unknown>): Promise<unknown>;
+}
+
 export interface Env {
   DB: D1Database;
   CATALOG_CACHE: KVNamespace;
   MEDIA_BUCKET: R2Bucket;
   ASSETS?: AssetsBinding;
+  AI?: WorkersAiBinding;
   GROQ_KEYS?: string;
   BOOTSTRAP_SECRET?: string;
   SESSION_JWT_SECRET?: string;

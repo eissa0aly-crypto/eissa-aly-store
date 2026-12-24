@@ -116,6 +116,7 @@ export function PrescriptionForm({
     kind: 'success' | 'error' | 'unavailable';
     message: string;
     confidence?: 'high' | 'medium' | 'low';
+    provider?: 'workers_ai' | 'groq';
     warnings?: string[];
   } | null>(null);
   const [formError, setFormError] = useState('');
@@ -248,6 +249,7 @@ export function PrescriptionForm({
       setExtractNotice({
         kind: 'success',
         confidence: res.confidence,
+        provider: res.provider,
         warnings: res.warnings || [],
         message: isAr
           ? 'تم استخراج البيانات — راجعها وعدّلها قبل الحفظ.'
@@ -255,7 +257,12 @@ export function PrescriptionForm({
       });
     } catch (err) {
       const apiErr = err as Error & { status?: number; code?: string };
-      if (apiErr.code === 'GROQ_NOT_CONFIGURED' || apiErr.status === 503) {
+      if (
+        apiErr.code === 'GROQ_NOT_CONFIGURED' ||
+        apiErr.code === 'VISION_NOT_CONFIGURED' ||
+        apiErr.code === 'NO_VISION_MODEL_AVAILABLE' ||
+        apiErr.status === 503
+      ) {
         setExtractNotice({
           kind: 'unavailable',
           message:
@@ -610,6 +617,17 @@ export function PrescriptionForm({
                             : 'منخفضة'
                         }`
                       : `Confidence: ${extractNotice.confidence}`}
+                  </span>
+                )}
+                {extractNotice.provider && (
+                  <span className="rounded-full bg-current/10 px-2 py-0.5 text-[10px] font-medium">
+                    {extractNotice.provider === 'workers_ai'
+                      ? isAr
+                        ? 'تم الاستخراج عبر Cloudflare AI'
+                        : 'Extracted via Cloudflare AI'
+                      : isAr
+                      ? 'تم الاستخراج عبر Groq Vision'
+                      : 'Extracted via Groq Vision'}
                   </span>
                 )}
               </div>

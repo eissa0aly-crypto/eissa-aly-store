@@ -369,7 +369,7 @@ export interface GroqVisionRxResult {
   model?: string;
 }
 
-function emptyExtractedFields(): ExtractedRxFieldsData {
+export function emptyExtractedFields(): ExtractedRxFieldsData {
   return {
     prescription_type: null,
     od_sphere: null,
@@ -404,7 +404,7 @@ function cleanExtractedVal(val: unknown, max = 120): string | null {
   return trimmed.slice(0, max);
 }
 
-function parseJsonObjectLenient(raw: string): Record<string, unknown> | null {
+export function parseJsonObjectLenient(raw: string): Record<string, unknown> | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   const candidates: string[] = [trimmed];
@@ -428,7 +428,7 @@ function parseJsonObjectLenient(raw: string): Record<string, unknown> | null {
   return null;
 }
 
-function buildRxExtractionPrompt(lang: 'ar' | 'en'): string {
+export function buildRxExtractionPrompt(lang: 'ar' | 'en'): string {
   const warnLang = lang === 'ar' ? 'Write warnings in clear Arabic.' : 'Write warnings in clear English.';
   return [
     'You are an optical prescription OCR extractor. Read the attached prescription image carefully (printed or handwritten, English or Arabic labels).',
@@ -468,6 +468,55 @@ function buildRxExtractionPrompt(lang: 'ar' | 'en'): string {
     '5. Set confidence to "low" if handwritten/blurry or key values are missing, "medium" if partially clear, "high" only if clearly printed and unambiguous.',
     `6. ${warnLang}`,
   ].join('\n');
+}
+
+export function normalizeExtractedRxPayload(parsed: Record<string, unknown>): {
+  fields: ExtractedRxFieldsData;
+  confidence: 'high' | 'medium' | 'low';
+  warnings: string[];
+} {
+  const src =
+    parsed.fields && typeof parsed.fields === 'object' && !Array.isArray(parsed.fields)
+      ? (parsed.fields as Record<string, unknown>)
+      : parsed;
+
+  const rawType = cleanExtractedVal(src.prescription_type, 20)?.toLowerCase();
+  const fields: ExtractedRxFieldsData = {
+    prescription_type: rawType === 'glasses' || rawType === 'contacts' ? rawType : null,
+    od_sphere: cleanExtractedVal(src.od_sphere, 40),
+    od_cylinder: cleanExtractedVal(src.od_cylinder, 40),
+    od_axis: cleanExtractedVal(src.od_axis, 40),
+    od_add: cleanExtractedVal(src.od_add, 40),
+    od_pd: cleanExtractedVal(src.od_pd, 40),
+    os_sphere: cleanExtractedVal(src.os_sphere, 40),
+    os_cylinder: cleanExtractedVal(src.os_cylinder, 40),
+    os_axis: cleanExtractedVal(src.os_axis, 40),
+    os_add: cleanExtractedVal(src.os_add, 40),
+    os_pd: cleanExtractedVal(src.os_pd, 40),
+    ipd: cleanExtractedVal(src.ipd, 40),
+    doctor_name: cleanExtractedVal(src.doctor_name, 140),
+    clinic_name: cleanExtractedVal(src.clinic_name, 140),
+    last_eye_exam_date: cleanExtractedVal(src.last_eye_exam_date, 30),
+    contact_lens_brand: cleanExtractedVal(src.contact_lens_brand, 120),
+    contact_lens_type: cleanExtractedVal(src.contact_lens_type, 40),
+    contact_lens_base_curve: cleanExtractedVal(src.contact_lens_base_curve, 40),
+    contact_lens_diameter: cleanExtractedVal(src.contact_lens_diameter, 40),
+    od_contact_power: cleanExtractedVal(src.od_contact_power, 40),
+    os_contact_power: cleanExtractedVal(src.os_contact_power, 40),
+  };
+
+  const rawConf = typeof parsed.confidence === 'string' ? parsed.confidence.toLowerCase() : '';
+  const confidence: 'high' | 'medium' | 'low' =
+    rawConf === 'high' || rawConf === 'medium' || rawConf === 'low' ? rawConf : 'low';
+
+  const warnings = Array.isArray(parsed.warnings)
+    ? parsed.warnings
+        .filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
+        .map((w) => w.trim().slice(0, 220))
+        .slice(0, 8)
+    : [];
+
+  return { fields, confidence, warnings };
 }
 
 export async function runGroqVisionRxExtraction(params: {
@@ -616,46 +665,7 @@ export async function runGroqVisionRxExtraction(params: {
           continue;
         }
 
-        const src =
-          parsed.fields && typeof parsed.fields === 'object' && !Array.isArray(parsed.fields)
-            ? (parsed.fields as Record<string, unknown>)
-            : parsed;
-
-        const rawType = cleanExtractedVal(src.prescription_type, 20)?.toLowerCase();
-        const fields: ExtractedRxFieldsData = {
-          prescription_type: rawType === 'glasses' || rawType === 'contacts' ? rawType : null,
-          od_sphere: cleanExtractedVal(src.od_sphere, 40),
-          od_cylinder: cleanExtractedVal(src.od_cylinder, 40),
-          od_axis: cleanExtractedVal(src.od_axis, 40),
-          od_add: cleanExtractedVal(src.od_add, 40),
-          od_pd: cleanExtractedVal(src.od_pd, 40),
-          os_sphere: cleanExtractedVal(src.os_sphere, 40),
-          os_cylinder: cleanExtractedVal(src.os_cylinder, 40),
-          os_axis: cleanExtractedVal(src.os_axis, 40),
-          os_add: cleanExtractedVal(src.os_add, 40),
-          os_pd: cleanExtractedVal(src.os_pd, 40),
-          ipd: cleanExtractedVal(src.ipd, 40),
-          doctor_name: cleanExtractedVal(src.doctor_name, 140),
-          clinic_name: cleanExtractedVal(src.clinic_name, 140),
-          last_eye_exam_date: cleanExtractedVal(src.last_eye_exam_date, 30),
-          contact_lens_brand: cleanExtractedVal(src.contact_lens_brand, 120),
-          contact_lens_type: cleanExtractedVal(src.contact_lens_type, 40),
-          contact_lens_base_curve: cleanExtractedVal(src.contact_lens_base_curve, 40),
-          contact_lens_diameter: cleanExtractedVal(src.contact_lens_diameter, 40),
-          od_contact_power: cleanExtractedVal(src.od_contact_power, 40),
-          os_contact_power: cleanExtractedVal(src.os_contact_power, 40),
-        };
-
-        const rawConf = typeof parsed.confidence === 'string' ? parsed.confidence.toLowerCase() : '';
-        const confidence: 'high' | 'medium' | 'low' =
-          rawConf === 'high' || rawConf === 'medium' || rawConf === 'low' ? rawConf : 'low';
-
-        const warnings = Array.isArray(parsed.warnings)
-          ? parsed.warnings
-              .filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
-              .map((w) => w.trim().slice(0, 220))
-              .slice(0, 8)
-          : [];
+        const { fields, confidence, warnings } = normalizeExtractedRxPayload(parsed);
 
         await params.kv.put(dayKey, String(currentCount + 1), { expirationTtl: 60 * 60 * 36 });
         return {
