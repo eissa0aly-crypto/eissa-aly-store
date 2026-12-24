@@ -923,4 +923,350 @@ describe('Prescriptions & Multi-Channel OTP System', () => {
     ).json()) as { prescriptions: unknown[] };
     expect(list3.prescriptions).toHaveLength(0);
   });
+
+  it('returns per-request signed image URLs, enforces 403 without token, and allows admin orders:read_rx without token', async () => {
+    const { env, ctx, sqlite } = createTestEnv();
+    const admin = await bootstrapAdmin(env, ctx);
+
+    // Valid minimal 1x1 PNG magic bytes
+    const pngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+      0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+      0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+      0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+      0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+      0x42, 0x60, 0x82,
+    ]);
+
+    const customerToken = await signVerificationToken(
+      { sid: 'img-owner-sid', phone: '+201077788899', channel: 'sms' },
+      env.SESSION_JWT_SECRET!,
+      3600
+    );
+
+    // Create prescription
+    const createRes = await worker.fetch(
+      new Request(`${BASE}/api/v1/prescriptions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Rx-Token': customerToken },
+        body: JSON.stringify({
+          customer_name: 'Salma Adel',
+          customer_phone: '01077788899',
+          prescription_type: 'glasses',
+          od_sphere: '-1.50',
+          os_sphere: '-1.25',
+        }),
+      }),
+      env,
+      ctx
+    );
+    expect(createRes.status).toBe(201);
+    const { id: rxId } = (await createRes.json()) as { id: number };
+
+    // Upload real PNG image
+    const fd = new FormData();
+    fd.append('file', new File([pngBytes], 'rx.png', { type: 'image/png' }));
+    const upRes = await worker.fetch(
+      new Request(`${BASE}/api/v1/prescriptions/${rxId}/image`, {
+        method: 'POST',
+        headers: { 'X-Rx-Token': customerToken },
+        body: fd,
+      }),
+      env,
+      ctx
+    );
+    expect(upRes.status).toBe(201);
+    const upData = (await upRes.json()) as {
+      uploadId: string;
+      prescription_image_url: string;
+      prescription_image_signed_url: string;
+    };
+    expect(upData.prescription_image_signed_url).toContain('?token=');
+
+    // Confirm raw D1 column has NO token stored
+    const rawRow = sqlite
+      .prepare(`SELECT prescription_image_url FROM prescriptions WHERE id = ?`)
+      .get(rxId) as { prescription_image_url: string };
+    expect(rawRow.prescription_image_url).toBe(`/api/v1/media/prescriptions/${upData.uploadId}`);
+    expect(rawRow.prescription_image_url).not.toContain('token=');
+
+    // GET /api/v1/prescriptions returns fresh prescription_image_signed_url
+    const listRes = await worker.fetch(
+      new Request(`${BASE}/api/v1/prescriptions`, { headers: { 'X-Rx-Token': customerToken } }),
+      env,
+      ctx
+    );
+    expect(listRes.status).toBe(200);
+    const listData = (await listRes.json()) as {
+      prescriptions: Array<{ id: number; prescription_image_url: string; prescription_image_signed_url: string | null }>;
+    };
+    expect(listData.prescriptions).toHaveLength(1);
+    const signedUrl = listData.prescriptions[0].prescription_image_signed_url!;
+    expect(signedUrl).toContain(`/api/v1/media/prescriptions/${upData.uploadId}?token=`);
+
+    // Signed URL works
+    const okMedia = await worker.fetch(new Request(`${BASE}${signedUrl}`), env, ctx);
+    expect(okMedia.status).toBe(200);
+    expect(okMedia.headers.get('content-type')).toBe('image/png');
+    expect(new Uint8Array(await okMedia.arrayBuffer()).byteLength).toBe(pngBytes.byteLength);
+
+    // Missing token -> 403
+    const noTok = await worker.fetch(
+      new Request(`${BASE}/api/v1/media/prescriptions/${upData.uploadId}`),
+      env,
+      ctx
+    );
+    expect(noTok.status).toBe(403);
+
+    // Invalid token -> 403
+    const badTok = await worker.fetch(
+      new Request(`${BASE}/api/v1/media/prescriptions/${upData.uploadId}?token=123456.invalid`),
+      env,
+      ctx
+    );
+    expect(badTok.status).toBe(403);
+
+    // Refresh endpoint works for owner
+    const refreshRes = await worker.fetch(
+      new Request(`${BASE}/api/v1/prescriptions/${rxId}/image-url`, {
+        headers: { 'X-Rx-Token': customerToken },
+      }),
+      env,
+      ctx
+    );
+    expect(refreshRes.status).toBe(200);
+    const refreshData = (await refreshRes.json()) as { prescription_image_signed_url: string };
+    expect(refreshData.prescription_image_signed_url).toContain('?token=');
+
+    // Admin with orders:read_rx can fetch raw image WITHOUT a token
+    const adminRaw = await worker.fetch(
+      new Request(`${BASE}/api/v1/media/prescriptions/${upData.uploadId}`, {
+        headers: { Cookie: admin.cookie },
+      }),
+      env,
+      ctx
+    );
+    expect(adminRaw.status).toBe(200);
+
+    // Admin GET list also includes prescription_image_signed_url
+    const adminList = (await (
+      await worker.fetch(
+        new Request(`${BASE}/api/v1/admin/prescriptions`, { headers: { Cookie: admin.cookie } }),
+        env,
+        ctx
+      )
+    ).json()) as { prescriptions: Array<{ id: number; prescription_image_signed_url: string | null }> };
+    expect(adminList.prescriptions.find((p) => p.id === rxId)?.prescription_image_signed_url).toContain('?token=');
+  });
+
+  it('handles POST /api/v1/prescriptions/extract auth, missing GROQ_KEYS, mocked vision response, and errors safely', async () => {
+    const pngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+      0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+      0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+      0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+      0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+      0x42, 0x60, 0x82,
+    ]);
+    const pngDataUrl = `data:image/png;base64,${Buffer.from(pngBytes).toString('base64')}`;
+
+    // 1. Unauthenticated -> 401
+    const envNoKey = createTestEnv();
+    const unauth = await worker.fetch(
+      new Request(`${BASE}/api/v1/prescriptions/extract`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64: pngDataUrl }),
+      }),
+      envNoKey.env,
+      envNoKey.ctx
+    );
+    expect(unauth.status).toBe(401);
+
+    // 2. Authenticated without GROQ_KEYS -> graceful 503 not configured
+    const tokNoKey = await signVerificationToken(
+      { sid: 'ext-nokey', phone: '+201088899900', channel: 'sms' },
+      envNoKey.env.SESSION_JWT_SECRET!,
+      3600
+    );
+    const noKeyRes = await worker.fetch(
+      new Request(`${BASE}/api/v1/prescriptions/extract`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Rx-Token': tokNoKey },
+        body: JSON.stringify({ imageBase64: pngDataUrl, lang: 'en' }),
+      }),
+      envNoKey.env,
+      envNoKey.ctx
+    );
+    expect(noKeyRes.status).toBe(503);
+    const noKeyData = (await noKeyRes.json()) as { configured: boolean; errorCode: string };
+    expect(noKeyData.configured).toBe(false);
+    expect(noKeyData.errorCode).toBe('GROQ_NOT_CONFIGURED');
+
+    // 3. Authenticated with mocked Groq Vision response -> returns parsed fields, never auto-saves
+    const { env, ctx, sqlite } = createTestEnv({ GROQ_KEYS: 'gsk_super_secret_test_key_123456' });
+    const ownerTok = await signVerificationToken(
+      { sid: 'ext-owner', phone: '+201033344455', channel: 'sms' },
+      env.SESSION_JWT_SECRET!,
+      3600
+    );
+    const otherTok = await signVerificationToken(
+      { sid: 'ext-other', phone: '+201099900011', channel: 'sms' },
+      env.SESSION_JWT_SECRET!,
+      3600
+    );
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    fields: {
+                      prescription_type: 'glasses',
+                      od_sphere: '-2.00',
+                      od_cylinder: '-0.75',
+                      od_axis: '180',
+                      od_add: null,
+                      od_pd: null,
+                      os_sphere: '-1.75',
+                      os_cylinder: '-0.50',
+                      os_axis: '170',
+                      os_add: null,
+                      os_pd: null,
+                      ipd: '62',
+                      doctor_name: 'Dr. Tarek',
+                      clinic_name: 'Cairo Vision',
+                      last_eye_exam_date: '2026-10-01',
+                      contact_lens_brand: null,
+                      contact_lens_type: null,
+                      contact_lens_base_curve: null,
+                      contact_lens_diameter: null,
+                      od_contact_power: null,
+                      os_contact_power: null,
+                    },
+                    confidence: 'medium',
+                    warnings: ['Handwritten axis value — please double check.'],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      )
+    );
+
+    const beforeCount = (sqlite.prepare(`SELECT COUNT(*) AS cnt FROM prescriptions`).get() as { cnt: number }).cnt;
+    const extRes = await worker.fetch(
+      new Request(`${BASE}/api/v1/prescriptions/extract`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Rx-Token': ownerTok },
+        body: JSON.stringify({ imageBase64: pngDataUrl, lang: 'en' }),
+      }),
+      env,
+      ctx
+    );
+    expect(extRes.status).toBe(200);
+    const extData = (await extRes.json()) as {
+      ok: boolean;
+      fields: { od_sphere: string; os_sphere: string; ipd: string; doctor_name: string };
+      confidence: string;
+      warnings: string[];
+    };
+    expect(extData.ok).toBe(true);
+    expect(extData.fields.od_sphere).toBe('-2.00');
+    expect(extData.fields.os_sphere).toBe('-1.75');
+    expect(extData.fields.ipd).toBe('62');
+    expect(extData.fields.doctor_name).toBe('Dr. Tarek');
+    expect(extData.confidence).toBe('medium');
+    expect(extData.warnings).toHaveLength(1);
+    // Must NEVER auto-save
+    const afterCount = (sqlite.prepare(`SELECT COUNT(*) AS cnt FROM prescriptions`).get() as { cnt: number }).cnt;
+    expect(afterCount).toBe(beforeCount);
+
+    // 4. Cross-customer uploadId access is forbidden (403)
+    const createRes = await worker.fetch(
+      new Request(`${BASE}/api/v1/prescriptions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Rx-Token': ownerTok },
+        body: JSON.stringify({
+          customer_name: 'Owner',
+          customer_phone: '01033344455',
+          prescription_type: 'glasses',
+        }),
+      }),
+      env,
+      ctx
+    );
+    const { id: ownerRxId } = (await createRes.json()) as { id: number };
+    const fd = new FormData();
+    fd.append('file', new File([pngBytes], 'rx.png', { type: 'image/png' }));
+    const upRes = await worker.fetch(
+      new Request(`${BASE}/api/v1/prescriptions/${ownerRxId}/image`, {
+        method: 'POST',
+        headers: { 'X-Rx-Token': ownerTok },
+        body: fd,
+      }),
+      env,
+      ctx
+    );
+    const { uploadId } = (await upRes.json()) as { uploadId: string };
+
+    const crossRes = await worker.fetch(
+      new Request(`${BASE}/api/v1/prescriptions/extract`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Rx-Token': otherTok },
+        body: JSON.stringify({ uploadId, lang: 'en' }),
+      }),
+      env,
+      ctx
+    );
+    expect(crossRes.status).toBe(403);
+
+    // 5. Owner extracting by uploadId succeeds
+    const ownerUploadExt = await worker.fetch(
+      new Request(`${BASE}/api/v1/prescriptions/extract`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Rx-Token': ownerTok },
+        body: JSON.stringify({ uploadId, lang: 'en' }),
+      }),
+      env,
+      ctx
+    );
+    expect(ownerUploadExt.status).toBe(200);
+
+    // 6. Groq provider failure returns clean error and NEVER leaks API key
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('rate limit exceeded', { status: 429 }))
+    );
+    const failEnv = createTestEnv({ GROQ_KEYS: 'gsk_another_secret_key_9999999' });
+    const failTok = await signVerificationToken(
+      { sid: 'ext-fail', phone: '+201044455566', channel: 'sms' },
+      failEnv.env.SESSION_JWT_SECRET!,
+      3600
+    );
+    const failRes = await worker.fetch(
+      new Request(`${BASE}/api/v1/prescriptions/extract`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Rx-Token': failTok },
+        body: JSON.stringify({ imageBase64: pngDataUrl, lang: 'en' }),
+      }),
+      failEnv.env,
+      failEnv.ctx
+    );
+    expect(failRes.status).toBe(429);
+    const failText = await failRes.text();
+    expect(failText).not.toContain('gsk_another_secret_key_9999999');
+  });
 });

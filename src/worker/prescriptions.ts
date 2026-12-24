@@ -8,7 +8,10 @@ import {
   writeAuditLog,
 } from './auth';
 import { signPrescriptionAccessToken } from './crypto';
-import { storePrivatePrescriptionFile } from './storage/r2';
+import { runGroqVisionRxExtraction } from './groq';
+import { readCachedIntegrationKeyFromKV } from './integrations';
+import { readR2Object, storePrivatePrescriptionFile } from './storage/r2';
+import { sniffFileMagicBytes } from './validation';
 import {
   buildOtpAuthUri,
   generateBackupCodes,
@@ -37,6 +40,74 @@ const VERIFICATION_SESSION_TTL_MS = VERIFICATION_TOKEN_TTL_SECONDS * 1000; // 30
 const ALLOWED_RX_TYPES = new Set<PrescriptionType>(['glasses', 'contacts']);
 const ALLOWED_TRUST_STATUSES = new Set<TrustStatus>(['trusted', 'new', 'blocked']);
 const ALLOWED_CHANNELS = new Set<OtpChannel>(['telegram', 'email', 'whatsapp', 'sms']);
+const RX_IMAGE_SIGNED_TTL_SECONDS = 3600; // 1 hour short-lived per-request token
+const MAX_EXTRACT_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
+
+function extractRxUploadId(rawUrl: unknown): string | null {
+  if (typeof rawUrl !== 'string' || !rawUrl) return null;
+  const m = rawUrl.match(/\/api\/v1\/media\/prescriptions\/([a-zA-Z0-9_-]+)/);
+  return m ? m[1] : null;
+}
+
+async function attachSignedImageUrl<T extends Record<string, unknown>>(
+  row: T,
+  secret: string,
+  ttlSeconds = RX_IMAGE_SIGNED_TTL_SECONDS
+): Promise<T & { prescription_image_signed_url: string | null }> {
+  const uploadId = extractRxUploadId(row.prescription_image_url);
+  if (!uploadId) {
+    return { ...row, prescription_image_signed_url: null };
+  }
+  const token = await signPrescriptionAccessToken(uploadId, secret, ttlSeconds);
+  return {
+    ...row,
+    prescription_image_signed_url: `/api/v1/media/prescriptions/${uploadId}?token=${encodeURIComponent(token)}`,
+  };
+}
+
+async function attachSignedImageUrls<T extends Record<string, unknown>>(
+  rows: T[],
+  secret: string,
+  ttlSeconds = RX_IMAGE_SIGNED_TTL_SECONDS
+): Promise<Array<T & { prescription_image_signed_url: string | null }>> {
+  return Promise.all(rows.map((r) => attachSignedImageUrl(r, secret, ttlSeconds)));
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  const chunks: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+  }
+  return btoa(chunks.join(''));
+}
+
+function decodeBase64ToBytes(raw: string): { bytes: Uint8Array; declaredMime?: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  let declaredMime: string | undefined;
+  let b64 = trimmed;
+  const dataUriMatch = trimmed.match(/^data:([a-zA-Z0-9/+.-]+);base64,([\s\S]+)$/);
+  if (dataUriMatch) {
+    declaredMime = dataUriMatch[1].toLowerCase();
+    b64 = dataUriMatch[2];
+  }
+  const cleanB64 = b64.replace(/\s+/g, '');
+  // Quick pre-decode guard to reject huge payloads before allocating
+  if (cleanB64.length > Math.ceil((MAX_EXTRACT_IMAGE_BYTES * 4) / 3) + 16) {
+    return { bytes: new Uint8Array(MAX_EXTRACT_IMAGE_BYTES + 1), declaredMime };
+  }
+  try {
+    const binary = atob(cleanB64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return { bytes, declaredMime };
+  } catch {
+    return null;
+  }
+}
 
 function cleanStr(val: unknown, max = 300): string {
   if (typeof val !== 'string') return '';
@@ -1107,7 +1178,8 @@ export async function handlePrescriptionAndOtpRoutes(
     const created = await env.DB.prepare(`SELECT * FROM prescriptions WHERE id = ? LIMIT 1`)
       .bind(newId)
       .first<Record<string, unknown>>();
-    return jsonResponse({ ok: true, id: newId, prescription: created }, 201, requestId, corsOrigin);
+    const withSigned = created ? await attachSignedImageUrl(created, getSessionSecret(env)) : null;
+    return jsonResponse({ ok: true, id: newId, prescription: withSigned }, 201, requestId, corsOrigin);
   }
 
   if (path === '/api/v1/prescriptions' && method === 'GET') {
@@ -1125,8 +1197,9 @@ export async function handlePrescriptionAndOtpRoutes(
     if (adminAuth && !tokenPayload) {
       const rows = await env.DB.prepare(
         `SELECT * FROM prescriptions WHERE is_active = 1 ORDER BY created_at DESC LIMIT 100`
-      ).all();
-      return jsonResponse({ prescriptions: rows.results }, 200, requestId, corsOrigin);
+      ).all<Record<string, unknown>>();
+      const signedRows = await attachSignedImageUrls(rows.results, getSessionSecret(env));
+      return jsonResponse({ prescriptions: signedRows }, 200, requestId, corsOrigin);
     }
 
     // Strictly scoped to verified token's phone or email
@@ -1149,9 +1222,295 @@ export async function handlePrescriptionAndOtpRoutes(
       `SELECT * FROM prescriptions WHERE is_active = 1 AND (${clauses.join(' OR ')}) ORDER BY created_at DESC LIMIT 50`
     )
       .bind(...binds)
-      .all();
+      .all<Record<string, unknown>>();
+    const signedRows = await attachSignedImageUrls(rows.results, getSessionSecret(env));
     const trust = await resolveTrustStatus(env.DB, tokenPayload?.phone, tokenPayload?.email);
-    return jsonResponse({ prescriptions: rows.results, trustStatus: trust.trustStatus }, 200, requestId, corsOrigin);
+    return jsonResponse({ prescriptions: signedRows, trustStatus: trust.trustStatus }, 200, requestId, corsOrigin);
+  }
+
+  // ===== 5b. GROQ VISION AUTO-EXTRACTION (NEVER AUTO-SAVES) =====
+  if (path === '/api/v1/prescriptions/extract' && method === 'POST') {
+    const tokenPayload = await extractCustomerToken(request, env);
+    let adminAuth = null;
+    if (!tokenPayload) {
+      let maybeAdmin = await requirePermission(request, env, 'orders:read_rx', requestId, corsOrigin);
+      if (maybeAdmin instanceof Response) {
+        maybeAdmin = await requirePermission(request, env, 'orders:write', requestId, corsOrigin);
+      }
+      if (!(maybeAdmin instanceof Response)) adminAuth = maybeAdmin;
+    }
+    if (!tokenPayload && !adminAuth) {
+      return errorResponse(
+        'Verification token required to extract prescription data.',
+        401,
+        requestId,
+        corsOrigin,
+        'UNAUTHORIZED'
+      );
+    }
+
+    const body = await readJson<{
+      uploadId?: string;
+      prescriptionId?: number;
+      imageBase64?: string;
+      mimeType?: string;
+      lang?: string;
+    }>(request);
+    if (!body) return errorResponse('Invalid JSON body.', 400, requestId, corsOrigin);
+    const preferredLang: 'ar' | 'en' = body.lang === 'en' ? 'en' : 'ar';
+
+    // Check Groq configuration early so callers get a clean "not configured" response without reading large images
+    const kvGroq = await readCachedIntegrationKeyFromKV(env.CATALOG_CACHE, env, 'groq');
+    const resolvedGroqKeys = kvGroq?.apiKey || env.GROQ_KEYS;
+    if (!resolvedGroqKeys || resolvedGroqKeys.trim().length < 10) {
+      return jsonResponse(
+        {
+          ok: false,
+          configured: false,
+          errorCode: 'GROQ_NOT_CONFIGURED',
+          error:
+            preferredLang === 'ar'
+              ? 'ميزة الاستخراج التلقائي غير مفعّلة حالياً على الخادم. يمكنك إدخال بيانات الكشف يدوياً.'
+              : 'Automatic extraction is not currently configured on the server. You can enter your prescription manually.',
+          fields: {},
+          confidence: 'low',
+          warnings: [],
+        },
+        503,
+        requestId,
+        corsOrigin
+      );
+    }
+
+    let imageBytes: Uint8Array | null = null;
+    let imageMime: string | null = null;
+
+    if (typeof body.uploadId === 'string' && body.uploadId.trim()) {
+      const uploadId = body.uploadId.trim();
+      if (!/^[a-zA-Z0-9_-]{6,80}$/.test(uploadId)) {
+        return errorResponse('Invalid uploadId format.', 400, requestId, corsOrigin);
+      }
+
+      const meta = await env.DB.prepare(
+        `SELECT object_key, mime_type, file_size_bytes, owner_phone_hash FROM prescription_upload_metadata WHERE id = ? LIMIT 1`
+      )
+        .bind(uploadId)
+        .first<{ object_key: string; mime_type: string; file_size_bytes: number; owner_phone_hash: string | null }>();
+      if (!meta) return errorResponse('Prescription image not found.', 404, requestId, corsOrigin);
+
+      // Ownership check for non-admin callers
+      if (!adminAuth) {
+        let ownsUpload = false;
+        const phoneVars = tokenPayload?.phone ? phoneVariants(tokenPayload.phone) : [];
+
+        if (meta.owner_phone_hash && phoneVars.length > 0) {
+          for (const pv of phoneVars) {
+            const h = await sha256Hex(pv.slice(-6));
+            if (h === meta.owner_phone_hash) {
+              ownsUpload = true;
+              break;
+            }
+          }
+        }
+
+        if (!ownsUpload) {
+          const clauses: string[] = [];
+          const binds: unknown[] = [`%/api/v1/media/prescriptions/${uploadId}%`];
+          if (phoneVars.length > 0) {
+            clauses.push(`customer_phone IN (${phoneVars.map(() => '?').join(', ')})`);
+            binds.push(...phoneVars);
+          }
+          if (tokenPayload?.email) {
+            clauses.push(`LOWER(customer_email) = ?`);
+            binds.push(normalizeEmail(tokenPayload.email));
+          }
+          if (clauses.length > 0) {
+            const ownRx = await env.DB.prepare(
+              `SELECT id FROM prescriptions WHERE is_active = 1 AND prescription_image_url LIKE ? AND (${clauses.join(' OR ')}) LIMIT 1`
+            )
+              .bind(...binds)
+              .first<{ id: number }>();
+            if (ownRx) ownsUpload = true;
+          }
+        }
+
+        if (!ownsUpload) {
+          return errorResponse('Forbidden access to prescription image.', 403, requestId, corsOrigin, 'FORBIDDEN');
+        }
+      }
+
+      if (meta.mime_type === 'application/pdf') {
+        return jsonResponse(
+          {
+            ok: false,
+            configured: true,
+            errorCode: 'UNSUPPORTED_FORMAT',
+            error:
+              preferredLang === 'ar'
+                ? 'الاستخراج التلقائي يدعم الصور فقط (JPEG / PNG / WebP) وليس ملفات PDF.'
+                : 'Auto-extraction supports images only (JPEG / PNG / WebP), not PDF files.',
+            fields: {},
+            confidence: 'low',
+            warnings: [],
+          },
+          400,
+          requestId,
+          corsOrigin
+        );
+      }
+
+      const obj = await readR2Object(env.MEDIA_BUCKET, meta.object_key);
+      if (!obj) return errorResponse('Stored prescription image unavailable.', 404, requestId, corsOrigin);
+      const rawBuf = new Uint8Array(await obj.arrayBuffer());
+      if (rawBuf.byteLength > MAX_EXTRACT_IMAGE_BYTES) {
+        return jsonResponse(
+          {
+            ok: false,
+            configured: true,
+            errorCode: 'IMAGE_TOO_LARGE',
+            error:
+              preferredLang === 'ar'
+                ? 'حجم الصورة يتجاوز الحد المسموح (5 ميجابايت).'
+                : 'Image exceeds the 5 MB limit for auto-extraction.',
+            fields: {},
+            confidence: 'low',
+            warnings: [],
+          },
+          413,
+          requestId,
+          corsOrigin
+        );
+      }
+      const detected = sniffFileMagicBytes(rawBuf, false);
+      if (!detected) {
+        return errorResponse('Unsupported image format. Use JPEG, PNG, or WebP.', 400, requestId, corsOrigin);
+      }
+      imageBytes = rawBuf;
+      imageMime = detected.mimeType;
+    } else if (typeof body.imageBase64 === 'string' && body.imageBase64.trim()) {
+      const decoded = decodeBase64ToBytes(body.imageBase64);
+      if (!decoded || decoded.bytes.byteLength === 0) {
+        return errorResponse('Invalid base64 image payload.', 400, requestId, corsOrigin);
+      }
+      if (decoded.bytes.byteLength > MAX_EXTRACT_IMAGE_BYTES) {
+        return jsonResponse(
+          {
+            ok: false,
+            configured: true,
+            errorCode: 'IMAGE_TOO_LARGE',
+            error:
+              preferredLang === 'ar'
+                ? 'حجم الصورة يتجاوز الحد المسموح (5 ميجابايت).'
+                : 'Image exceeds the 5 MB limit for auto-extraction.',
+            fields: {},
+            confidence: 'low',
+            warnings: [],
+          },
+          413,
+          requestId,
+          corsOrigin
+        );
+      }
+      const detected = sniffFileMagicBytes(decoded.bytes, false);
+      if (!detected) {
+        return errorResponse(
+          preferredLang === 'ar'
+            ? 'نوع الملف غير مدعوم. يرجى رفع صورة JPEG أو PNG أو WebP.'
+            : 'Unsupported file format. Please provide a JPEG, PNG, or WebP image.',
+          400,
+          requestId,
+          corsOrigin
+        );
+      }
+      imageBytes = decoded.bytes;
+      imageMime = detected.mimeType;
+    } else {
+      return errorResponse('Either uploadId or imageBase64 is required.', 400, requestId, corsOrigin);
+    }
+
+    const imageDataUrl = `data:${imageMime};base64,${bytesToBase64(imageBytes)}`;
+    const result = await runGroqVisionRxExtraction({
+      imageDataUrl,
+      preferredLang,
+      groqKeysRaw: resolvedGroqKeys,
+      kv: env.CATALOG_CACHE,
+    });
+
+    if (!result.ok) {
+      return jsonResponse(
+        {
+          ok: false,
+          configured: result.configured,
+          errorCode: result.errorCode,
+          error: result.error,
+          fields: result.fields,
+          confidence: result.confidence,
+          warnings: result.warnings,
+        },
+        result.status,
+        requestId,
+        corsOrigin
+      );
+    }
+
+    return jsonResponse(
+      {
+        ok: true,
+        configured: true,
+        fields: result.fields,
+        confidence: result.confidence,
+        warnings: result.warnings,
+        model: result.model,
+      },
+      200,
+      requestId,
+      corsOrigin
+    );
+  }
+
+  // Refresh a signed image URL without refetching the full prescription list
+  const rxImageUrlMatch = path.match(/^\/api\/v1\/prescriptions\/(\d+)\/image-url$/);
+  if (rxImageUrlMatch && method === 'GET') {
+    const rxId = parseInt(rxImageUrlMatch[1], 10);
+    const existing = await env.DB.prepare(
+      `SELECT id, customer_phone, customer_email, prescription_image_url FROM prescriptions WHERE id = ? AND is_active = 1 LIMIT 1`
+    )
+      .bind(rxId)
+      .first<{ id: number; customer_phone: string; customer_email: string | null; prescription_image_url: string | null }>();
+    if (!existing) return errorResponse('Prescription not found.', 404, requestId, corsOrigin);
+
+    const tokenPayload = await extractCustomerToken(request, env);
+    let adminAuth = null;
+    if (!tokenPayload) {
+      const maybeAdmin = await requirePermission(request, env, 'orders:read_rx', requestId, corsOrigin);
+      if (!(maybeAdmin instanceof Response)) adminAuth = maybeAdmin;
+    }
+    const isOwner = Boolean(
+      tokenPayload &&
+        ((tokenPayload.phone && phoneVariants(tokenPayload.phone).includes(String(existing.customer_phone || ''))) ||
+          (tokenPayload.email &&
+            existing.customer_email &&
+            normalizeEmail(tokenPayload.email) === normalizeEmail(String(existing.customer_email))))
+    );
+    if (!isOwner && !adminAuth) {
+      return errorResponse('Forbidden.', 403, requestId, corsOrigin, 'FORBIDDEN');
+    }
+
+    const uploadId = extractRxUploadId(existing.prescription_image_url);
+    if (!uploadId) return errorResponse('No prescription image attached.', 404, requestId, corsOrigin);
+    const token = await signPrescriptionAccessToken(uploadId, getSessionSecret(env), RX_IMAGE_SIGNED_TTL_SECONDS);
+    return jsonResponse(
+      {
+        ok: true,
+        uploadId,
+        prescription_image_url: existing.prescription_image_url,
+        prescription_image_signed_url: `/api/v1/media/prescriptions/${uploadId}?token=${encodeURIComponent(token)}`,
+        expiresIn: RX_IMAGE_SIGNED_TTL_SECONDS,
+      },
+      200,
+      requestId,
+      corsOrigin
+    );
   }
 
   const rxDetailMatch = path.match(/^\/api\/v1\/prescriptions\/(\d+)$/);
@@ -1183,7 +1542,8 @@ export async function handlePrescriptionAndOtpRoutes(
     }
 
     if (method === 'GET') {
-      return jsonResponse({ prescription: existing }, 200, requestId, corsOrigin);
+      const withSigned = await attachSignedImageUrl(existing, getSessionSecret(env));
+      return jsonResponse({ prescription: withSigned }, 200, requestId, corsOrigin);
     }
 
     if (method === 'DELETE') {
@@ -1258,8 +1618,9 @@ export async function handlePrescriptionAndOtpRoutes(
       )
       .run();
 
-    const updated = await env.DB.prepare(`SELECT * FROM prescriptions WHERE id = ? LIMIT 1`).bind(rxId).first();
-    return jsonResponse({ ok: true, prescription: updated }, 200, requestId, corsOrigin);
+    const updated = await env.DB.prepare(`SELECT * FROM prescriptions WHERE id = ? LIMIT 1`).bind(rxId).first<Record<string, unknown>>();
+    const withSigned = updated ? await attachSignedImageUrl(updated, getSessionSecret(env)) : null;
+    return jsonResponse({ ok: true, prescription: withSigned }, 200, requestId, corsOrigin);
   }
 
   // Upload image to R2 and attach to prescription
@@ -1315,13 +1676,15 @@ export async function handlePrescriptionAndOtpRoutes(
         .bind(imageUrl, rxId)
         .run();
 
-      const signedToken = await signPrescriptionAccessToken(uploadId, getSessionSecret(env), 3600);
+      const signedToken = await signPrescriptionAccessToken(uploadId, getSessionSecret(env), RX_IMAGE_SIGNED_TTL_SECONDS);
+      const signedUrl = `${imageUrl}?token=${encodeURIComponent(signedToken)}`;
       return jsonResponse(
         {
           ok: true,
           uploadId,
           prescription_image_url: imageUrl,
-          signedUrl: `${imageUrl}?token=${encodeURIComponent(signedToken)}`,
+          prescription_image_signed_url: signedUrl,
+          signedUrl,
         },
         201,
         requestId,
@@ -1371,15 +1734,16 @@ export async function handlePrescriptionAndOtpRoutes(
         `SELECT * FROM prescriptions WHERE ${whereSql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`
       )
         .bind(...binds, limit, offset)
-        .all(),
+        .all<Record<string, unknown>>(),
       env.DB.prepare(`SELECT COUNT(*) AS cnt FROM prescriptions WHERE ${whereSql}`)
         .bind(...binds)
         .first<{ cnt: number }>(),
     ]);
+    const signedAdminRows = await attachSignedImageUrls(rows.results, getSessionSecret(env));
 
     return jsonResponse(
       {
-        prescriptions: rows.results,
+        prescriptions: signedAdminRows,
         total: Number(countRow?.cnt ?? 0),
         limit,
         offset,
@@ -1403,7 +1767,8 @@ export async function handlePrescriptionAndOtpRoutes(
     if (!existing) return errorResponse('Prescription not found.', 404, requestId, corsOrigin);
 
     if (method === 'GET') {
-      return jsonResponse({ prescription: existing }, 200, requestId, corsOrigin);
+      const withSigned = await attachSignedImageUrl(existing, getSessionSecret(env));
+      return jsonResponse({ prescription: withSigned }, 200, requestId, corsOrigin);
     }
 
     if (method === 'DELETE') {
@@ -1502,8 +1867,9 @@ export async function handlePrescriptionAndOtpRoutes(
     }
 
     await writeAuditLog(env.DB, auth, 'prescription.admin_update', 'prescription', rxId, { trust_status: nextTrust }, requestId);
-    const updated = await env.DB.prepare(`SELECT * FROM prescriptions WHERE id = ? LIMIT 1`).bind(rxId).first();
-    return jsonResponse({ ok: true, prescription: updated }, 200, requestId, corsOrigin);
+    const updated = await env.DB.prepare(`SELECT * FROM prescriptions WHERE id = ? LIMIT 1`).bind(rxId).first<Record<string, unknown>>();
+    const withSigned = updated ? await attachSignedImageUrl(updated, getSessionSecret(env)) : null;
+    return jsonResponse({ ok: true, prescription: withSigned }, 200, requestId, corsOrigin);
   }
 
   // ===== 7. ADMIN CUSTOMER TRUST STATUS =====

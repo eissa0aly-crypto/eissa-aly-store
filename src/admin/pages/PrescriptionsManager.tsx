@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { PrescriptionForm } from '../../components/PrescriptionForm';
 import { PrescriptionSummary } from '../../components/PrescriptionSummary';
+import { RxImagePreview } from '../../components/RxImagePreview';
 import { api } from '../../services/api';
 import type {
   AdminOtpChannelsResponse,
@@ -214,7 +215,11 @@ export function PrescriptionsManager({
       let updated = res.prescription;
       if (imageFile) {
         const imgRes = await api.uploadPrescriptionImage(activeRx.id, imageFile, null, csrfToken);
-        updated = { ...updated, prescription_image_url: imgRes.prescription_image_url };
+        updated = {
+          ...updated,
+          prescription_image_url: imgRes.prescription_image_url,
+          prescription_image_signed_url: imgRes.prescription_image_signed_url || imgRes.signedUrl,
+        };
       }
       setActiveRx(updated);
       setEditMode(false);
@@ -661,6 +666,8 @@ export function PrescriptionsManager({
                   locale={locale}
                   initial={activeRx}
                   trustStatus={activeRx.customer_trust_status}
+                  csrfToken={csrfToken}
+                  isAdmin
                   submitting={saving}
                   onSubmit={handleSaveRxEdit}
                   onCancel={() => setEditMode(false)}
@@ -700,23 +707,17 @@ export function PrescriptionsManager({
                 {activeRx.prescription_image_url && (
                   <div className="rounded-lg border border-[#E2DDD5] bg-[#FFFFFF] p-4 space-y-2">
                     <p className="font-semibold text-[#141412]">{isAr ? 'صورة الكشف المرفقة' : 'Attached Prescription Image'}</p>
-                    {signedImgUrl ? (
-                      <div className="space-y-2">
-                        <img
-                          src={signedImgUrl}
-                          alt="Prescription"
-                          className="max-h-64 rounded border border-[#E2DDD5] object-contain"
-                        />
-                        <a
-                          href={signedImgUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-block underline text-[#141412]"
-                        >
-                          {isAr ? 'فتح في نافذة جديدة' : 'Open full size'}
-                        </a>
-                      </div>
-                    ) : (
+                    <RxImagePreview
+                      locale={locale}
+                      src={signedImgUrl || activeRx.prescription_image_signed_url}
+                      rawUrl={activeRx.prescription_image_url}
+                      prescriptionId={activeRx.id}
+                      isAdmin
+                      csrfToken={csrfToken}
+                      alt={isAr ? `صورة كشف ${activeRx.customer_name}` : `${activeRx.customer_name} prescription`}
+                      onUrlRefreshed={(nextUrl) => setSignedImgUrl(nextUrl)}
+                    />
+                    {!signedImgUrl && !activeRx.prescription_image_signed_url && (
                       <button
                         type="button"
                         disabled={imgBusy}
@@ -726,8 +727,8 @@ export function PrescriptionsManager({
                         {imgBusy
                           ? '...'
                           : isAr
-                          ? 'عرض الصورة برابط مؤقت آمن (10 دقائق)'
-                          : 'View Image (10-min signed link)'}
+                          ? 'توليد رابط مؤقت آمن (10 دقائق)'
+                          : 'Generate 10-min signed link'}
                       </button>
                     )}
                   </div>

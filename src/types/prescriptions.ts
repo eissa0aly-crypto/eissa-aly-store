@@ -43,6 +43,7 @@ export interface PrescriptionRecord {
   doctor_notes: string | null;
 
   prescription_image_url: string | null;
+  prescription_image_signed_url?: string | null;
   notes: string | null;
   preferred_payment_method: string | null;
   customer_trust_status: TrustStatus;
@@ -107,4 +108,39 @@ export interface PublicOtpChannelsResponse {
   available: OtpChannel[];
   defaultChannel: OtpChannel | null;
   telegramBotUsername?: string;
+}
+
+export interface ExtractedRxFields {
+  prescription_type: PrescriptionType | null;
+  od_sphere: string | null;
+  od_cylinder: string | null;
+  od_axis: string | null;
+  od_add: string | null;
+  od_pd: string | null;
+  os_sphere: string | null;
+  os_cylinder: string | null;
+  os_axis: string | null;
+  os_add: string | null;
+  os_pd: string | null;
+  ipd: string | null;
+  doctor_name: string | null;
+  clinic_name: string | null;
+  last_eye_exam_date: string | null;
+  contact_lens_brand: string | null;
+  contact_lens_type: string | null;
+  contact_lens_base_curve: string | null;
+  contact_lens_diameter: string | null;
+  od_contact_power: string | null;
+  os_contact_power: string | null;
+}
+
+export interface PrescriptionExtractResponse {
+  ok: boolean;
+  configured: boolean;
+  fields: ExtractedRxFields;
+  confidence: 'high' | 'medium' | 'low';
+  warnings: string[];
+  errorCode?: string;
+  error?: string;
+  model?: string;
 }

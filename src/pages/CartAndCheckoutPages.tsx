@@ -786,6 +786,7 @@ export function CheckoutPage() {
                     }}
                     trustStatus={rxSession?.trustStatus}
                     settings={settings}
+                    rxToken={rxSession?.token}
                     submitting={inlineRxSaving}
                     submitLabel={locale === 'ar' ? 'إرفاق الكشف بالطلب' : 'Attach Prescription to Order'}
                     onSubmit={async (draft, imageFile) => {
@@ -796,7 +797,11 @@ export function CheckoutPage() {
                           let saved = res.prescription;
                           if (imageFile && saved?.id) {
                             const img = await api.uploadPrescriptionImage(saved.id, imageFile, rxSession.token);
-                            saved = { ...saved, prescription_image_url: img.prescription_image_url };
+                            saved = {
+                              ...saved,
+                              prescription_image_url: img.prescription_image_url,
+                              prescription_image_signed_url: img.prescription_image_signed_url || img.signedUrl,
+                            };
                           }
                           setSelectedPrescription(saved);
                           setInlineRxDraft(null);

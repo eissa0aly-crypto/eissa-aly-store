@@ -20,6 +20,7 @@ import type {
   OtpChannel,
   OtpChannelSettings,
   PrescriptionDraft,
+  PrescriptionExtractResponse,
   PrescriptionRecord,
   PublicOtpChannelsResponse,
   TrustStatus,
@@ -1269,7 +1270,13 @@ export const api = {
   uploadPrescriptionImage: (id: number, file: File, rxToken?: string | null, csrfToken?: string | null) => {
     const fd = new FormData();
     fd.append('file', file);
-    return apiFetch<{ ok: boolean; uploadId: string; prescription_image_url: string; signedUrl: string }>(
+    return apiFetch<{
+      ok: boolean;
+      uploadId: string;
+      prescription_image_url: string;
+      prescription_image_signed_url?: string;
+      signedUrl: string;
+    }>(
       `/api/v1/prescriptions/${id}/image`,
       {
         method: 'POST',
@@ -1279,6 +1286,43 @@ export const api = {
       csrfToken
     );
   },
+
+  getPrescriptionImageUrl: (id: number, rxToken?: string | null, csrfToken?: string | null) =>
+    apiFetch<{
+      ok: boolean;
+      uploadId: string;
+      prescription_image_url: string;
+      prescription_image_signed_url: string;
+      expiresIn: number;
+    }>(
+      `/api/v1/prescriptions/${id}/image-url`,
+      {
+        headers: rxToken ? { 'X-Rx-Token': rxToken } : undefined,
+        cache: 'no-store',
+      },
+      csrfToken
+    ),
+
+  extractPrescriptionFromImage: (
+    payload: {
+      uploadId?: string;
+      prescriptionId?: number;
+      imageBase64?: string;
+      mimeType?: string;
+      lang?: 'ar' | 'en';
+    },
+    rxToken?: string | null,
+    csrfToken?: string | null
+  ) =>
+    apiFetch<PrescriptionExtractResponse>(
+      '/api/v1/prescriptions/extract',
+      {
+        method: 'POST',
+        headers: rxToken ? { 'X-Rx-Token': rxToken } : undefined,
+        body: JSON.stringify(payload),
+      },
+      csrfToken
+    ),
 
   // Admin Prescriptions & OTP Config & Customer Trust
   adminGetPrescriptions: (params?: {

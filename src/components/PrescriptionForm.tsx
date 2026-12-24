@@ -1,6 +1,23 @@
-import { useState } from 'react';
-import { ChevronDown, ChevronUp, Loader2, ShieldCheck, Upload } from 'lucide-react';
-import type { PrescriptionDraft, PrescriptionRecord, PrescriptionType, TrustStatus } from '../types/prescriptions';
+import { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Loader2,
+  ShieldCheck,
+  Sparkles,
+  Upload,
+} from 'lucide-react';
+import { RxImagePreview } from './RxImagePreview';
+import { api } from '../services/api';
+import type {
+  ExtractedRxFields,
+  PrescriptionDraft,
+  PrescriptionRecord,
+  PrescriptionType,
+  TrustStatus,
+} from '../types/prescriptions';
 import type { SiteSettings } from '../types/store';
 
 interface PrescriptionFormProps {
@@ -11,8 +28,29 @@ interface PrescriptionFormProps {
   settings?: SiteSettings;
   submitting?: boolean;
   submitLabel?: string;
+  rxToken?: string | null;
+  csrfToken?: string | null;
+  isAdmin?: boolean;
   onSubmit: (draft: PrescriptionDraft, imageFile: File | null) => Promise<void>;
   onCancel?: () => void;
+}
+
+function extractUploadId(raw?: string | null): string {
+  if (!raw) return '';
+  const m = raw.match(/\/api\/v1\/media\/prescriptions\/([a-zA-Z0-9_-]+)/);
+  return m ? m[1] : '';
+}
+
+function fileToBase64DataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('Could not read file.'));
+    };
+    reader.onerror = () => reject(new Error('Could not read file.'));
+    reader.readAsDataURL(file);
+  });
 }
 
 export function PrescriptionForm({
@@ -23,6 +61,9 @@ export function PrescriptionForm({
   settings,
   submitting = false,
   submitLabel,
+  rxToken,
+  csrfToken,
+  isAdmin = false,
   onSubmit,
   onCancel,
 }: PrescriptionFormProps) {
@@ -69,7 +110,174 @@ export function PrescriptionForm({
   const [notes, setNotes] = useState(initial?.notes || '');
   const [preferredPayment, setPreferredPayment] = useState(initial?.preferred_payment_method || '');
   const [imageFile, setImageFile] = useState<File | null>(null);
+  const [localPreviewUrl, setLocalPreviewUrl] = useState<string>('');
+  const [extracting, setExtracting] = useState(false);
+  const [extractNotice, setExtractNotice] = useState<{
+    kind: 'success' | 'error' | 'unavailable';
+    message: string;
+    confidence?: 'high' | 'medium' | 'low';
+    warnings?: string[];
+  } | null>(null);
   const [formError, setFormError] = useState('');
+
+  useEffect(() => {
+    if (!imageFile || imageFile.type === 'application/pdf') {
+      setLocalPreviewUrl('');
+      return;
+    }
+    const objUrl = URL.createObjectURL(imageFile);
+    setLocalPreviewUrl(objUrl);
+    return () => {
+      URL.revokeObjectURL(objUrl);
+    };
+  }, [imageFile]);
+
+  const existingUploadId = extractUploadId(initial?.prescription_image_url);
+  const canExtract =
+    Boolean(rxToken || isAdmin) &&
+    ((imageFile && imageFile.type !== 'application/pdf') || Boolean(existingUploadId));
+
+  const applyExtractedFields = (fields: ExtractedRxFields) => {
+    const hasContactsData = Boolean(
+      fields.contact_lens_brand ||
+        fields.contact_lens_base_curve ||
+        fields.contact_lens_diameter ||
+        fields.od_contact_power ||
+        fields.os_contact_power
+    );
+    const hasGlassesData = Boolean(
+      fields.od_sphere ||
+        fields.od_cylinder ||
+        fields.os_sphere ||
+        fields.os_cylinder ||
+        fields.ipd
+    );
+    if (!lockedType) {
+      if (fields.prescription_type === 'contacts' || (hasContactsData && !hasGlassesData)) {
+        setRxType('contacts');
+      } else if (fields.prescription_type === 'glasses' || hasGlassesData) {
+        setRxType('glasses');
+      }
+    }
+
+    if (fields.od_sphere) setOdSphere(fields.od_sphere);
+    if (fields.od_cylinder) setOdCylinder(fields.od_cylinder);
+    if (fields.od_axis) setOdAxis(fields.od_axis);
+    if (fields.od_add) setOdAdd(fields.od_add);
+    if (fields.od_pd) setOdPd(fields.od_pd);
+    if (fields.os_sphere) setOsSphere(fields.os_sphere);
+    if (fields.os_cylinder) setOsCylinder(fields.os_cylinder);
+    if (fields.os_axis) setOsAxis(fields.os_axis);
+    if (fields.os_add) setOsAdd(fields.os_add);
+    if (fields.os_pd) setOsPd(fields.os_pd);
+    if (fields.ipd) setIpd(fields.ipd);
+
+    if (fields.contact_lens_brand) setClBrand(fields.contact_lens_brand);
+    if (fields.contact_lens_type) {
+      const normalized = fields.contact_lens_type.toLowerCase();
+      if (['daily', 'biweekly', 'monthly', 'yearly'].includes(normalized)) {
+        setClType(normalized);
+      }
+    }
+    if (fields.contact_lens_base_curve) setClBc(fields.contact_lens_base_curve);
+    if (fields.contact_lens_diameter) setClDia(fields.contact_lens_diameter);
+    if (fields.od_contact_power) setOdPower(fields.od_contact_power);
+    if (fields.os_contact_power) setOsPower(fields.os_contact_power);
+
+    if (fields.doctor_name || fields.clinic_name || fields.last_eye_exam_date) {
+      if (fields.doctor_name) setDoctorName(fields.doctor_name);
+      if (fields.clinic_name) setClinicName(fields.clinic_name);
+      if (fields.last_eye_exam_date && /^\d{4}-\d{2}-\d{2}$/.test(fields.last_eye_exam_date)) {
+        setExamDate(fields.last_eye_exam_date);
+      }
+      setExtrasOpen(true);
+    }
+  };
+
+  const handleAutoExtract = async () => {
+    setExtracting(true);
+    setExtractNotice(null);
+    try {
+      let payload: {
+        uploadId?: string;
+        prescriptionId?: number;
+        imageBase64?: string;
+        mimeType?: string;
+        lang: 'ar' | 'en';
+      };
+
+      if (imageFile && imageFile.type !== 'application/pdf') {
+        if (imageFile.size > 5 * 1024 * 1024) {
+          setExtractNotice({
+            kind: 'error',
+            message: isAr
+              ? 'حجم الصورة أكبر من 5 ميجابايت. يمكنك تقليل حجمها أو إدخال البيانات يدوياً.'
+              : 'Image exceeds 5 MB. Please resize it or enter values manually.',
+          });
+          return;
+        }
+        const dataUrl = await fileToBase64DataUrl(imageFile);
+        payload = {
+          imageBase64: dataUrl,
+          mimeType: imageFile.type,
+          lang: locale,
+        };
+      } else if (existingUploadId) {
+        payload = {
+          uploadId: existingUploadId,
+          prescriptionId: initial?.id,
+          lang: locale,
+        };
+      } else {
+        return;
+      }
+
+      const res = await api.extractPrescriptionFromImage(payload, rxToken, csrfToken);
+      if (!res.configured) {
+        setExtractNotice({
+          kind: 'unavailable',
+          message:
+            res.error ||
+            (isAr
+              ? 'ميزة الاستخراج التلقائي غير مفعّلة حالياً. يمكنك إدخال البيانات يدوياً.'
+              : 'Auto-extraction is not configured right now. You can enter values manually.'),
+        });
+        return;
+      }
+      applyExtractedFields(res.fields);
+      setExtractNotice({
+        kind: 'success',
+        confidence: res.confidence,
+        warnings: res.warnings || [],
+        message: isAr
+          ? 'تم استخراج البيانات — راجعها وعدّلها قبل الحفظ.'
+          : 'Data extracted — please review and edit before saving.',
+      });
+    } catch (err) {
+      const apiErr = err as Error & { status?: number; code?: string };
+      if (apiErr.code === 'GROQ_NOT_CONFIGURED' || apiErr.status === 503) {
+        setExtractNotice({
+          kind: 'unavailable',
+          message:
+            apiErr.message ||
+            (isAr
+              ? 'ميزة الاستخراج التلقائي غير مفعّلة حالياً. يمكنك إدخال بيانات الكشف يدوياً.'
+              : 'Auto-extraction is not currently configured. You can still enter your prescription manually.'),
+        });
+      } else {
+        setExtractNotice({
+          kind: 'error',
+          message:
+            apiErr.message ||
+            (isAr
+              ? 'تعذر استخراج البيانات من الصورة. يرجى المراجعة أو الإدخال يدوياً.'
+              : 'Could not extract data from the image. Please enter the details manually.'),
+        });
+      }
+    } finally {
+      setExtracting(false);
+    }
+  };
 
   const payCfg = settings?.payment_config;
   const paymentOptions: Array<{ value: string; label: string }> = [];
@@ -297,7 +505,10 @@ export function PrescriptionForm({
               type="file"
               accept="image/jpeg,image/png,image/webp,application/pdf"
               className="hidden"
-              onChange={(e) => setImageFile(e.target.files?.[0] || null)}
+              onChange={(e) => {
+                setImageFile(e.target.files?.[0] || null);
+                setExtractNotice(null);
+              }}
             />
           </label>
         </div>
@@ -313,6 +524,106 @@ export function PrescriptionForm({
           </select>
         </div>
       </div>
+
+      {/* Image preview + Groq Vision Auto-Extract */}
+      {(localPreviewUrl || initial?.prescription_image_url || canExtract) && (
+        <div className="space-y-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-soft)] p-3.5">
+          {localPreviewUrl ? (
+            <div className="flex flex-wrap items-end gap-3">
+              <img
+                src={localPreviewUrl}
+                alt={isAr ? 'معاينة صورة الكشف' : 'Prescription image preview'}
+                className="max-h-40 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] object-contain"
+              />
+              <span className="text-[11px] text-[var(--color-text-muted)]">{imageFile?.name}</span>
+            </div>
+          ) : initial?.prescription_image_url ? (
+            <RxImagePreview
+              locale={locale}
+              src={initial.prescription_image_signed_url}
+              rawUrl={initial.prescription_image_url}
+              prescriptionId={initial.id}
+              rxToken={rxToken}
+              isAdmin={isAdmin}
+              csrfToken={csrfToken}
+              compact
+            />
+          ) : null}
+
+          {canExtract && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={extracting}
+                onClick={handleAutoExtract}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[var(--color-primary)] bg-[var(--color-bg)] px-3.5 py-2 text-xs font-semibold text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary)] hover:text-[var(--color-on-primary)] disabled:opacity-60"
+              >
+                {extracting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {extracting
+                    ? isAr
+                      ? 'جاري قراءة الصورة...'
+                      : 'Reading prescription image...'
+                    : isAr
+                    ? 'استخراج البيانات من الصورة تلقائياً'
+                    : 'Auto-extract from image'}
+                </span>
+              </button>
+              <span className="text-[11px] text-[var(--color-text-muted)]">
+                {isAr
+                  ? 'لا يتم الحفظ تلقائياً — يمكنك المراجعة والتعديل قبل الحفظ.'
+                  : 'Nothing is auto-saved — you can review and edit before saving.'}
+              </span>
+            </div>
+          )}
+
+          {extractNotice && (
+            <div
+              role="status"
+              className={`rounded-md border p-3 text-xs ${
+                extractNotice.kind === 'success'
+                  ? 'border-emerald-600/30 bg-emerald-600/10 text-emerald-800 dark:text-emerald-200'
+                  : extractNotice.kind === 'unavailable'
+                  ? 'border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text-muted)]'
+                  : 'border-[var(--color-danger)]/40 bg-[var(--color-danger-bg)] text-[var(--color-danger)]'
+              }`}
+            >
+              <div className="flex flex-wrap items-center gap-2 font-semibold">
+                {extractNotice.kind === 'success' ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                ) : (
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                )}
+                <span>{extractNotice.message}</span>
+                {extractNotice.confidence && (
+                  <span className="rounded-full bg-current/10 px-2 py-0.5 text-[10px] uppercase tracking-wider">
+                    {isAr
+                      ? `الدقة: ${
+                          extractNotice.confidence === 'high'
+                            ? 'عالية'
+                            : extractNotice.confidence === 'medium'
+                            ? 'متوسطة'
+                            : 'منخفضة'
+                        }`
+                      : `Confidence: ${extractNotice.confidence}`}
+                  </span>
+                )}
+              </div>
+              {extractNotice.warnings && extractNotice.warnings.length > 0 && (
+                <ul className="mt-2 list-disc space-y-0.5 ps-5 text-[11px] opacity-90">
+                  {extractNotice.warnings.map((w, idx) => (
+                    <li key={idx}>{w}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       <div>
         <label className="mb-1 block text-xs font-medium text-[var(--color-text-muted)]">

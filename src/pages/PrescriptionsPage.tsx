@@ -15,6 +15,7 @@ import {
 import { PrescriptionForm } from '../components/PrescriptionForm';
 import { PrescriptionOtpWidget } from '../components/PrescriptionOtpWidget';
 import { PrescriptionSummary } from '../components/PrescriptionSummary';
+import { RxImagePreview } from '../components/RxImagePreview';
 import { useStore } from '../context/StoreContext';
 import { api, type ApiError } from '../services/api';
 import type { PrescriptionDraft, PrescriptionRecord, TrustStatus } from '../types/prescriptions';
@@ -137,7 +138,11 @@ export function PrescriptionsPage() {
       if (imageFile && saved?.id) {
         try {
           const imgRes = await api.uploadPrescriptionImage(saved.id, imageFile, rxSession.token);
-          saved = { ...saved, prescription_image_url: imgRes.prescription_image_url };
+          saved = {
+            ...saved,
+            prescription_image_url: imgRes.prescription_image_url,
+            prescription_image_signed_url: imgRes.prescription_image_signed_url || imgRes.signedUrl,
+          };
         } catch (imgErr) {
           toast(
             imgErr instanceof Error
@@ -380,6 +385,7 @@ export function PrescriptionsPage() {
                 }
                 trustStatus={isTrustedCustomer ? 'trusted' : rxSession.trustStatus}
                 settings={settings}
+                rxToken={rxSession.token}
                 submitting={submitting}
                 onSubmit={handleSave}
                 onCancel={() => {
@@ -574,6 +580,29 @@ export function PrescriptionsPage() {
                         locale={locale}
                       />
                     </div>
+
+                    {rx.prescription_image_url && (
+                      <div className="mt-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] p-3">
+                        <p className="mb-2 text-[11px] font-semibold text-[var(--color-text-muted)]">
+                          {isAr ? 'صورة الكشف المرفقة' : 'Attached Prescription Image'}
+                        </p>
+                        <RxImagePreview
+                          locale={locale}
+                          src={rx.prescription_image_signed_url}
+                          rawUrl={rx.prescription_image_url}
+                          prescriptionId={rx.id}
+                          rxToken={rxSession.token}
+                          alt={isAr ? `صورة كشف ${rx.customer_name}` : `${rx.customer_name} prescription`}
+                          onUrlRefreshed={(nextUrl) =>
+                            setPrescriptions((prev) =>
+                              prev.map((item) =>
+                                item.id === rx.id ? { ...item, prescription_image_signed_url: nextUrl } : item
+                              )
+                            )
+                          }
+                        />
+                      </div>
+                    )}
 
                     {rx.notes && (
                       <p className="mt-2.5 text-xs text-[var(--color-text-muted)]">
