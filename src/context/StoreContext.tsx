@@ -1,6 +1,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { getTranslation } from '../i18n/dictionary';
-import { api } from '../services/api';
+import { api, type ApiError } from '../services/api';
+import {
+  clearRxSession,
+  loadRxSession,
+  maskEmail,
+  maskPhone,
+  saveRxSession,
+  updateRxSessionMeta,
+} from '../utils/rxSessionStorage';
 import type {
   AdminUser,
   Brand,
@@ -19,7 +27,11 @@ export interface RxSessionState {
   channel: OtpChannel;
   phone?: string;
   email?: string;
+  customerName?: string;
+  phoneMasked?: string;
+  emailMasked?: string;
   trustStatus: TrustStatus;
+  expiresAt?: number;
 }
 
 interface Toast {
@@ -68,8 +80,9 @@ interface StoreContextValue {
   hasPermission: (perm: string) => boolean;
   lastOrder: OrderSummary | null;
   setLastOrder: (order: OrderSummary | null) => void;
-  // Customer prescription OTP session held strictly in React memory
+  // Customer prescription OTP session (signed X-Rx-Token persisted 30d; medical data never stored)
   rxSession: RxSessionState | null;
+  rxSessionValidating: boolean;
   setRxSession: (session: RxSessionState | null) => void;
   selectedPrescription: PrescriptionRecord | null;
   setSelectedPrescription: (rx: PrescriptionRecord | null) => void;
@@ -115,7 +128,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [adminUser, setAdminUser] = useState<AdminUser | null>(null);
   const [csrfToken, setCsrfToken] = useState<string | null>(null);
   const [lastOrder, setLastOrder] = useState<OrderSummary | null>(null);
-  const [rxSession, setRxSession] = useState<RxSessionState | null>(null);
+  const [rxSession, setRxSessionState] = useState<RxSessionState | null>(() => {
+    const stored = loadRxSession();
+    if (!stored) return null;
+    return {
+      token: stored.token,
+      channel: stored.channel,
+      customerName: stored.customerName,
+      phoneMasked: stored.phoneMasked,
+      emailMasked: stored.emailMasked,
+      trustStatus: stored.trustStatus,
+      expiresAt: stored.expiresAt,
+    };
+  });
+  const [rxSessionValidating, setRxSessionValidating] = useState<boolean>(() => Boolean(loadRxSession()));
   const [selectedPrescription, setSelectedPrescription] = useState<PrescriptionRecord | null>(null);
 
   const dir: 'ltr' | 'rtl' = locale === 'ar' ? 'rtl' : 'ltr';
@@ -184,6 +210,55 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     refreshSettings();
     refreshNavPages();
   }, [refreshCatalogMeta, refreshSettings, refreshNavPages]);
+
+  // Validate persisted customer Rx session once on app mount; clear localStorage if rejected (401/403)
+  useEffect(() => {
+    const stored = loadRxSession();
+    if (!stored) {
+      setRxSessionValidating(false);
+      return;
+    }
+    let active = true;
+    setRxSessionValidating(true);
+    api
+      .listMyPrescriptions(stored.token)
+      .then((res) => {
+        if (!active) return;
+        const firstNamed = (res.prescriptions || []).find((p) => p.customer_name && p.customer_name.trim());
+        const apiTrusted =
+          res.trustStatus === 'trusted' ||
+          (res.prescriptions || []).some((p) => p.customer_trust_status === 'trusted' || p.is_verified === 2);
+        const nextTrust: TrustStatus = apiTrusted
+          ? 'trusted'
+          : res.trustStatus || stored.trustStatus || 'new';
+        const nextName = firstNamed?.customer_name?.trim() || stored.customerName;
+        updateRxSessionMeta({ customerName: nextName, trustStatus: nextTrust });
+        setRxSessionState((prev) =>
+          prev && prev.token === stored.token
+            ? {
+                ...prev,
+                customerName: nextName,
+                trustStatus: nextTrust,
+              }
+            : prev
+        );
+      })
+      .catch((err) => {
+        if (!active) return;
+        const status = (err as ApiError)?.status;
+        if (status === 401 || status === 403) {
+          clearRxSession();
+          setRxSessionState(null);
+          setSelectedPrescription(null);
+        }
+      })
+      .finally(() => {
+        if (active) setRxSessionValidating(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const rawFavicon = settings.store_info?.faviconUrl?.trim();
@@ -290,6 +365,38 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setCsrfToken(csrf);
   }, []);
 
+  const setRxSession = useCallback((session: RxSessionState | null) => {
+    if (!session) {
+      clearRxSession();
+      setRxSessionState(null);
+      setRxSessionValidating(false);
+      return;
+    }
+    const saved = saveRxSession({
+      token: session.token,
+      channel: session.channel,
+      customerName: session.customerName,
+      phone: session.phone,
+      phoneMasked: session.phoneMasked,
+      email: session.email,
+      emailMasked: session.emailMasked,
+      trustStatus: session.trustStatus,
+      expiresAt: session.expiresAt,
+    });
+    setRxSessionState({
+      token: session.token,
+      channel: session.channel,
+      phone: session.phone,
+      email: session.email,
+      customerName: session.customerName || saved?.customerName,
+      phoneMasked: session.phoneMasked || maskPhone(session.phone) || saved?.phoneMasked,
+      emailMasked: session.emailMasked || maskEmail(session.email) || saved?.emailMasked,
+      trustStatus: session.trustStatus,
+      expiresAt: saved?.expiresAt ?? session.expiresAt,
+    });
+    setRxSessionValidating(false);
+  }, []);
+
   const hasPermission = useCallback(
     (perm: string) => {
       if (!adminUser) return false;
@@ -344,6 +451,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     lastOrder,
     setLastOrder,
     rxSession,
+    rxSessionValidating,
     setRxSession,
     selectedPrescription,
     setSelectedPrescription,

@@ -9,9 +9,21 @@ import {
   generateBackupCodes,
   generateBase32Secret,
   hmacSha256Hex,
+  signVerificationToken,
   verifyAndConsumeBackupCode,
   verifyTotpCode,
 } from '../src/worker/totp';
+import {
+  RX_SESSION_STORAGE_KEY,
+  RX_SESSION_TTL_MS,
+  clearRxSession,
+  isRxSessionExpired,
+  loadRxSession,
+  maskEmail,
+  maskPhone,
+  saveRxSession,
+  updateRxSessionMeta,
+} from '../src/utils/rxSessionStorage';
 import type {
   D1Database,
   D1PreparedStatement,
@@ -677,5 +689,238 @@ describe('Prescriptions & Multi-Channel OTP System', () => {
       ctx
     );
     expect(replay.status).toBe(401);
+  });
+
+  it('persists only masked metadata in rxSessionStorage with 30-day TTL and clears expired/corrupted tokens', () => {
+    const map = new Map<string, string>();
+    const memoryStorage: Storage = {
+      get length() {
+        return map.size;
+      },
+      clear: () => map.clear(),
+      getItem: (key) => map.get(key) ?? null,
+      key: (idx) => Array.from(map.keys())[idx] ?? null,
+      removeItem: (key) => {
+        map.delete(key);
+      },
+      setItem: (key, value) => {
+        map.set(key, value);
+      },
+    };
+
+    expect(RX_SESSION_TTL_MS).toBe(30 * 24 * 60 * 60 * 1000);
+    expect(maskPhone('01099887766')).toBe('010****766');
+    expect(maskEmail('buyer@example.com')).toBe('bu***@example.com');
+
+    const now = Date.now();
+    const saved = saveRxSession(
+      {
+        token: 'rxv.testbody.testsig',
+        channel: 'email',
+        customerName: 'Omar Hassan',
+        phone: '01099887766',
+        email: 'buyer@example.com',
+        trustStatus: 'new',
+        expiresAt: now + RX_SESSION_TTL_MS,
+      },
+      memoryStorage
+    );
+    expect(saved).not.toBeNull();
+
+    // Ensure raw PII and medical prescription fields are never stored
+    const rawStored = memoryStorage.getItem(RX_SESSION_STORAGE_KEY) ?? '';
+    expect(rawStored).not.toContain('01099887766');
+    expect(rawStored).not.toContain('buyer@example.com');
+    expect(rawStored).not.toContain('od_sphere');
+    expect(rawStored).not.toContain('prescription_type');
+    expect(rawStored).toContain('010****766');
+    expect(rawStored).toContain('bu***@example.com');
+
+    // Valid restore within 30 days
+    const loaded = loadRxSession(memoryStorage, now + 1000);
+    expect(loaded?.token).toBe('rxv.testbody.testsig');
+    expect(loaded?.customerName).toBe('Omar Hassan');
+    expect(loaded?.trustStatus).toBe('new');
+    expect(isRxSessionExpired(loaded, now + 1000)).toBe(false);
+
+    // Update metadata keeps token & expiry
+    const updated = updateRxSessionMeta({ customerName: 'Omar H.', trustStatus: 'trusted' }, memoryStorage);
+    expect(updated?.token).toBe('rxv.testbody.testsig');
+    expect(updated?.customerName).toBe('Omar H.');
+    expect(updated?.trustStatus).toBe('trusted');
+
+    // Past 30-day expiry returns null and clears storage
+    expect(isRxSessionExpired(updated, now + RX_SESSION_TTL_MS + 1)).toBe(true);
+    expect(loadRxSession(memoryStorage, now + RX_SESSION_TTL_MS + 1)).toBeNull();
+    expect(memoryStorage.getItem(RX_SESSION_STORAGE_KEY)).toBeNull();
+
+    // Non-rxv token and malformed JSON are auto-cleared
+    memoryStorage.setItem(RX_SESSION_STORAGE_KEY, JSON.stringify({ token: 'bad.token', expiresAt: now + 10000 }));
+    expect(loadRxSession(memoryStorage, now)).toBeNull();
+    expect(memoryStorage.getItem(RX_SESSION_STORAGE_KEY)).toBeNull();
+
+    memoryStorage.setItem(RX_SESSION_STORAGE_KEY, '{not-json');
+    expect(loadRxSession(memoryStorage, now)).toBeNull();
+    expect(memoryStorage.getItem(RX_SESSION_STORAGE_KEY)).toBeNull();
+
+    // Explicit sign-out clear
+    saveRxSession({ token: 'rxv.a.b', channel: 'sms', trustStatus: 'new' }, memoryStorage);
+    clearRxSession(memoryStorage);
+    expect(memoryStorage.getItem(RX_SESSION_STORAGE_KEY)).toBeNull();
+  });
+
+  it('issues 30-day verification tokens, rejects expired tokens with 401, and drives trust badge & edit refresh from API', async () => {
+    let capturedCode = '';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body || '{}')) as {
+          Messages?: Array<{ TextPart?: string }>;
+        };
+        const m = body.Messages?.[0]?.TextPart?.match(/(\d{6})/);
+        if (m) capturedCode = m[1];
+        return new Response(JSON.stringify({ Messages: [{ Status: 'success' }] }), { status: 200 });
+      })
+    );
+
+    const { sqlite, env, ctx } = createTestEnv({
+      MAILJET_API_KEY: 'mj-key-30d',
+      MAILJET_SECRET: 'mj-sec-30d',
+      MAILJET_FROM_EMAIL: 'noreply@eissaaly.test',
+    });
+
+    await worker.fetch(
+      new Request(`${BASE}/api/v1/prescriptions/otp/email`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'trusted@example.com' }),
+      }),
+      env,
+      ctx
+    );
+    const verifyRes = await worker.fetch(
+      new Request(`${BASE}/api/v1/prescriptions/otp/email/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'trusted@example.com', code: capturedCode }),
+      }),
+      env,
+      ctx
+    );
+    expect(verifyRes.status).toBe(200);
+    const { verificationToken } = (await verifyRes.json()) as { verificationToken: string };
+
+    // Decode payload exp and confirm ~30-day TTL (29.9 to 30.1 days)
+    const bodyPart = verificationToken.split('.')[1];
+    const padded = bodyPart.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(bodyPart.length / 4) * 4, '=');
+    const payload = JSON.parse(Buffer.from(padded, 'base64').toString('utf-8')) as { exp: number };
+    const remainingSec = payload.exp - Math.floor(Date.now() / 1000);
+    const thirtyDaysSec = 30 * 24 * 60 * 60;
+    expect(remainingSec).toBeGreaterThan(thirtyDaysSec - 120);
+    expect(remainingSec).toBeLessThanOrEqual(thirtyDaysSec + 10);
+
+    // Expired token signed with negative TTL returns 401
+    const expiredToken = await signVerificationToken(
+      { sid: 'expired-sid', email: 'trusted@example.com', channel: 'email' },
+      env.SESSION_JWT_SECRET!,
+      -60
+    );
+    const expiredRes = await worker.fetch(
+      new Request(`${BASE}/api/v1/prescriptions`, {
+        headers: { 'X-Rx-Token': expiredToken },
+      }),
+      env,
+      ctx
+    );
+    expect(expiredRes.status).toBe(401);
+
+    // Create → List → Edit → List refresh → Trust badge from API → Delete → Empty
+    const createRes = await worker.fetch(
+      new Request(`${BASE}/api/v1/prescriptions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Rx-Token': verificationToken },
+        body: JSON.stringify({
+          customer_name: 'Nadia Karim',
+          customer_phone: '01122334455',
+          customer_email: 'trusted@example.com',
+          prescription_type: 'glasses',
+          od_sphere: '-1.00',
+          os_sphere: '-1.00',
+        }),
+      }),
+      env,
+      ctx
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { id: number };
+
+    const list1 = (await (
+      await worker.fetch(
+        new Request(`${BASE}/api/v1/prescriptions`, { headers: { 'X-Rx-Token': verificationToken } }),
+        env,
+        ctx
+      )
+    ).json()) as { prescriptions: Array<{ id: number; od_sphere: string; customer_trust_status: string; is_verified: number }>; trustStatus: string };
+    expect(list1.prescriptions).toHaveLength(1);
+    expect(list1.prescriptions[0].od_sphere).toBe('-1.00');
+    expect(list1.trustStatus).toBe('new');
+
+    // Edit prescription
+    const editRes = await worker.fetch(
+      new Request(`${BASE}/api/v1/prescriptions/${created.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'X-Rx-Token': verificationToken },
+        body: JSON.stringify({
+          od_sphere: '-2.25',
+          os_sphere: '-2.00',
+          notes: 'Updated after checkup',
+        }),
+      }),
+      env,
+      ctx
+    );
+    expect(editRes.status).toBe(200);
+
+    // Simulate customer promoted to trusted in DB, then verify API returns trusted status
+    sqlite
+      .prepare(`INSERT INTO customers (full_name, phone, email, trust_status) VALUES (?, ?, ?, 'trusted')`)
+      .run('Nadia Karim', '01122334455', 'trusted@example.com');
+    sqlite
+      .prepare(`UPDATE prescriptions SET customer_trust_status = 'trusted', is_verified = 2 WHERE id = ?`)
+      .run(created.id);
+
+    const list2 = (await (
+      await worker.fetch(
+        new Request(`${BASE}/api/v1/prescriptions`, { headers: { 'X-Rx-Token': verificationToken } }),
+        env,
+        ctx
+      )
+    ).json()) as { prescriptions: Array<{ id: number; od_sphere: string; notes: string; customer_trust_status: string; is_verified: number }>; trustStatus: string };
+    expect(list2.prescriptions).toHaveLength(1);
+    expect(list2.prescriptions[0].od_sphere).toBe('-2.25');
+    expect(list2.prescriptions[0].notes).toBe('Updated after checkup');
+    expect(list2.prescriptions[0].customer_trust_status).toBe('trusted');
+    expect(list2.prescriptions[0].is_verified).toBe(2);
+    expect(list2.trustStatus).toBe('trusted');
+
+    // Delete and confirm empty state
+    const delRes = await worker.fetch(
+      new Request(`${BASE}/api/v1/prescriptions/${created.id}`, {
+        method: 'DELETE',
+        headers: { 'X-Rx-Token': verificationToken },
+      }),
+      env,
+      ctx
+    );
+    expect(delRes.status).toBe(200);
+
+    const list3 = (await (
+      await worker.fetch(
+        new Request(`${BASE}/api/v1/prescriptions`, { headers: { 'X-Rx-Token': verificationToken } }),
+        env,
+        ctx
+      )
+    ).json()) as { prescriptions: unknown[] };
+    expect(list3.prescriptions).toHaveLength(0);
   });
 });

@@ -31,7 +31,8 @@ const OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const OTP_RATE_LIMIT_MAX = 3;
 const OTP_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const OTP_MAX_ATTEMPTS = 5;
-const VERIFICATION_SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const VERIFICATION_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
+const VERIFICATION_SESSION_TTL_MS = VERIFICATION_TOKEN_TTL_SECONDS * 1000; // 30 days
 
 const ALLOWED_RX_TYPES = new Set<PrescriptionType>(['glasses', 'contacts']);
 const ALLOWED_TRUST_STATUSES = new Set<TrustStatus>(['trusted', 'new', 'blocked']);
@@ -873,7 +874,8 @@ export async function handlePrescriptionAndOtpRoutes(
 
     const token = await signVerificationToken(
       { sid: sessionId, email, channel: 'email' },
-      getSessionSecret(env)
+      getSessionSecret(env),
+      VERIFICATION_TOKEN_TTL_SECONDS
     );
     return jsonResponse(
       { ok: true, sessionId, verificationToken: token, channel: 'email', email, trustStatus: trust.trustStatus },
@@ -934,7 +936,8 @@ export async function handlePrescriptionAndOtpRoutes(
 
     const token = await signVerificationToken(
       { sid: sessionId, phone, channel: 'sms' },
-      getSessionSecret(env)
+      getSessionSecret(env),
+      VERIFICATION_TOKEN_TTL_SECONDS
     );
     return jsonResponse(
       { ok: true, sessionId, verificationToken: token, channel: 'sms', phone, trustStatus: trust.trustStatus },
@@ -977,7 +980,8 @@ export async function handlePrescriptionAndOtpRoutes(
         email: sess.email || undefined,
         channel: sess.channel,
       },
-      getSessionSecret(env)
+      getSessionSecret(env),
+      VERIFICATION_TOKEN_TTL_SECONDS
     );
     return jsonResponse(
       {

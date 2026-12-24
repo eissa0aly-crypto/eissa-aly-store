@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, Check, CheckCircle2, Copy, Glasses, Minus, Plus, Printer, ShieldCheck, Smartphone, Trash2 } from 'lucide-react';
+import { AlertCircle, Check, CheckCircle2, Copy, Glasses, Loader2, Minus, Plus, Printer, ShieldCheck, Smartphone, Trash2 } from 'lucide-react';
 import { AutoCarousel } from '../components/AutoCarousel';
 import { PrescriptionForm } from '../components/PrescriptionForm';
 import { PrescriptionOtpWidget } from '../components/PrescriptionOtpWidget';
 import { PrescriptionSummary } from '../components/PrescriptionSummary';
 import { useStore } from '../context/StoreContext';
-import { api } from '../services/api';
+import { api, type ApiError } from '../services/api';
 import type { PrescriptionDraft, PrescriptionRecord } from '../types/prescriptions';
 import type { OrderSummary, ShippingOption } from '../types/store';
 import { formatEGP } from '../utils/money';
@@ -281,8 +281,9 @@ export function CheckoutPage() {
   };
 
   const [savedRxList, setSavedRxList] = useState<PrescriptionRecord[]>([]);
+  const [loadingSavedRx, setLoadingSavedRx] = useState(false);
   const [rxMode, setRxMode] = useState<'none' | 'saved' | 'new' | 'verify'>(() =>
-    selectedPrescription ? 'saved' : 'none'
+    selectedPrescription || rxSession ? 'saved' : 'none'
   );
   const [inlineRxDraft, setInlineRxDraft] = useState<PrescriptionDraft | null>(null);
   const [inlineRxSaving, setInlineRxSaving] = useState(false);
@@ -307,17 +308,30 @@ export function CheckoutPage() {
   useEffect(() => {
     if (!rxSession?.token || !needsPrescription) return;
     let active = true;
+    setLoadingSavedRx(true);
     api
       .listMyPrescriptions(rxSession.token)
       .then((res) => {
-        if (active) setSavedRxList(res.prescriptions || []);
+        if (!active) return;
+        setSavedRxList(res.prescriptions || []);
+        if (rxMode === 'none') setRxMode('saved');
       })
-      .catch(() => {
-        // Ignore transient fetch failures in checkout
+      .catch((err) => {
+        if (!active) return;
+        const status = (err as ApiError)?.status;
+        if (status === 401 || status === 403) {
+          setRxSession(null);
+          setSavedRxList([]);
+          setRxMode('verify');
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingSavedRx(false);
       });
     return () => {
       active = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rxSession?.token, needsPrescription]);
 
   useEffect(() => {
@@ -573,12 +587,20 @@ export function CheckoutPage() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display flex items-center gap-2 text-2xl font-medium text-[var(--color-text)]">
                   <Glasses className="h-5 w-5 text-[var(--color-primary)]" />
-                  <span>{locale === 'ar' ? 'كشف النظارة / العدسات (اختياري أو محفوظ)' : 'Eye Prescription (Saved or New)'}</span>
+                  <span>
+                    {rxSession
+                      ? locale === 'ar'
+                        ? 'اختر كشفك المحفوظ'
+                        : 'Choose Your Saved Prescription'
+                      : locale === 'ar'
+                      ? 'كشف النظارة / العدسات'
+                      : 'Eye Prescription'}
+                  </span>
                 </h2>
                 {rxSession?.trustStatus === 'trusted' && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
                     <ShieldCheck className="h-3 w-3" />
-                    {locale === 'ar' ? 'عميل موثوق' : 'Trusted Customer'}
+                    {locale === 'ar' ? 'موثوق ✓' : 'Trusted ✓'}
                   </span>
                 )}
               </div>
@@ -593,18 +615,25 @@ export function CheckoutPage() {
                       : 'border-[var(--color-border)] bg-[var(--color-bg)]'
                   }`}
                 >
-                  {locale === 'ar' ? 'استخدم وصفة محفوظة' : 'Use Saved Prescription'}
+                  {rxSession
+                    ? locale === 'ar'
+                      ? 'اختر كشفك المحفوظ'
+                      : 'Saved Prescriptions'
+                    : locale === 'ar'
+                    ? 'استخدم وصفة محفوظة'
+                    : 'Use Saved Prescription'}
                 </button>
                 <button
                   type="button"
                   onClick={() => setRxMode('new')}
-                  className={`rounded-md border px-3 py-1.5 font-medium ${
+                  className={`inline-flex items-center gap-1 rounded-md border px-3 py-1.5 font-medium ${
                     rxMode === 'new'
                       ? 'border-[var(--color-primary)] bg-[var(--color-primary)] text-[var(--color-on-primary)]'
                       : 'border-[var(--color-border)] bg-[var(--color-bg)]'
                   }`}
                 >
-                  {locale === 'ar' ? 'إدخال كشف جديد' : 'Enter New Prescription'}
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{locale === 'ar' ? 'كشف جديد' : 'New Prescription'}</span>
                 </button>
                 {(selectedPrescription || inlineRxDraft) && (
                   <button
@@ -612,7 +641,7 @@ export function CheckoutPage() {
                     onClick={() => {
                       setSelectedPrescription(null);
                       setInlineRxDraft(null);
-                      setRxMode('none');
+                      setRxMode(rxSession ? 'saved' : 'none');
                     }}
                     className="rounded-md border border-[var(--color-border)] px-3 py-1.5 text-[var(--color-danger)]"
                   >
@@ -623,19 +652,27 @@ export function CheckoutPage() {
 
               {selectedPrescription && (
                 <div className="rounded-lg border border-[var(--color-primary)] bg-[var(--color-bg)] p-4">
-                  <div className="mb-2 flex items-center justify-between text-xs">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="font-semibold text-[var(--color-text)]">
                       {locale === 'ar' ? 'الكشف المرفق:' : 'Attached Prescription:'} {selectedPrescription.customer_name}
                     </span>
-                    <span className="rounded bg-[var(--color-surface-soft)] px-2 py-0.5 text-[10px]">
-                      {selectedPrescription.prescription_type === 'contacts'
-                        ? locale === 'ar'
-                          ? 'عدسات'
-                          : 'Contacts'
-                        : locale === 'ar'
-                        ? 'نظارة'
-                        : 'Glasses'}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {(selectedPrescription.customer_trust_status === 'trusted' || selectedPrescription.is_verified === 2) && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                          <ShieldCheck className="h-3 w-3" />
+                          {locale === 'ar' ? 'موثوق ✓' : 'Trusted ✓'}
+                        </span>
+                      )}
+                      <span className="rounded bg-[var(--color-surface-soft)] px-2 py-0.5 text-[10px]">
+                        {selectedPrescription.prescription_type === 'contacts'
+                          ? locale === 'ar'
+                            ? 'عدسات'
+                            : 'Contacts'
+                          : locale === 'ar'
+                          ? 'نظارة'
+                          : 'Glasses'}
+                      </span>
+                    </div>
                   </div>
                   <PrescriptionSummary
                     rx={selectedPrescription as unknown as Partial<PrescriptionRecord> & Record<string, unknown>}
@@ -667,17 +704,34 @@ export function CheckoutPage() {
                     setRxMode('saved');
                     if (result.phone && !phone) setPhone(result.phone);
                     if (result.email && !email) setEmail(result.email);
-                    toast(locale === 'ar' ? 'تم التحقق! اختر وصفتك المحفوظة.' : 'Verified! Pick a saved prescription.', 'success');
+                    toast(locale === 'ar' ? 'تم التحقق ✓' : 'Verified ✓', 'success');
                   }}
                 />
               )}
 
               {rxMode === 'saved' && rxSession && (
                 <div className="space-y-2">
-                  {savedRxList.length === 0 ? (
-                    <p className="text-xs text-[var(--color-text-muted)]">
-                      {locale === 'ar' ? 'لا توجد وصفات محفوظة لحسابك بعد. يمكنك إدخال كشف جديد.' : 'No saved prescriptions found yet. Enter a new one below.'}
-                    </p>
+                  {loadingSavedRx ? (
+                    <div className="flex items-center gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] p-4 text-xs text-[var(--color-text-muted)]">
+                      <Loader2 className="h-4 w-4 animate-spin text-[var(--color-primary)]" />
+                      <span>{locale === 'ar' ? 'جاري تحميل كشوفك المحفوظة...' : 'Loading saved prescriptions...'}</span>
+                    </div>
+                  ) : savedRxList.length === 0 ? (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed border-[var(--color-border)] bg-[var(--color-bg)] p-4 text-xs">
+                      <p className="text-[var(--color-text-muted)]">
+                        {locale === 'ar'
+                          ? 'لا توجد كشوف محفوظة بعد.'
+                          : 'No saved prescriptions yet.'}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setRxMode('new')}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-[var(--color-primary)] px-3.5 py-2 text-xs font-semibold text-[var(--color-on-primary)]"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>{locale === 'ar' ? 'إضافة كشف جديد' : 'Add New Prescription'}</span>
+                      </button>
+                    </div>
                   ) : (
                     savedRxList.map((rx) => (
                       <button
@@ -697,8 +751,15 @@ export function CheckoutPage() {
                             : 'border-[var(--color-border)] bg-[var(--color-bg)] hover:border-[var(--color-primary)]'
                         }`}
                       >
-                        <div className="flex items-center justify-between font-semibold text-[var(--color-text)]">
-                          <span>{rx.customer_name}</span>
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-[var(--color-text)]">
+                          <span className="inline-flex items-center gap-2">
+                            <span>{rx.customer_name}</span>
+                            {(rx.customer_trust_status === 'trusted' || rx.is_verified === 2) && (
+                              <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-600/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                {locale === 'ar' ? 'موثوق ✓' : 'Trusted ✓'}
+                              </span>
+                            )}
+                          </span>
                           <span className="font-mono text-[11px] opacity-75" dir="ltr">{rx.customer_phone}</span>
                         </div>
                         <div className="mt-2">
