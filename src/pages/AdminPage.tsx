@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   FileText,
   FolderTree,
+  Glasses,
   History,
   Home,
   Image as ImageIcon,
@@ -36,6 +37,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { Admin2faPanel } from '../components/admin/Admin2faPanel';
 import { AdminBackupPanel } from '../components/admin/AdminBackupPanel';
 import { AdminCustomersPanel } from '../components/admin/AdminCustomersPanel';
 import { AdminDashboardCharts } from '../components/admin/AdminDashboardCharts';
@@ -49,10 +51,13 @@ import { FontSettings } from '../admin/pages/FontSettings';
 import { MediaManager } from '../admin/pages/MediaManager';
 import { PagesManager } from '../admin/pages/PagesManager';
 import { HomepageSettings } from '../admin/pages/HomepageSettings';
+import { PrescriptionsManager } from '../admin/pages/PrescriptionsManager';
 import { AutoCarousel, getProductImages } from '../components/AutoCarousel';
 import { MediaPickerModal } from '../components/MediaPickerModal';
+import { PrescriptionSummary } from '../components/PrescriptionSummary';
 import { useStore } from '../context/StoreContext';
 import { api, type ApiError } from '../services/api';
+import type { PrescriptionRecord } from '../types/prescriptions';
 import type { Brand, Category, OrderSummary, Product, RoleName, SiteSettings } from '../types/store';
 import { formatEGP, parseEgpToPiastres, piastresToEgpInput } from '../utils/money';
 
@@ -62,6 +67,7 @@ type AdminTab =
   | 'brands'
   | 'categories'
   | 'orders'
+  | 'prescriptions'
   | 'inventory'
   | 'promotions'
   | 'customers'
@@ -132,6 +138,8 @@ export function AdminPage() {
   const [bsPassword, setBsPassword] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authFormError, setAuthFormError] = useState('');
+  const [pending2faToken, setPending2faToken] = useState<string | null>(null);
+  const [totpCode, setTotpCode] = useState('');
 
   // Account Security Modal (password rotation & username change)
   const [securityModalOpen, setSecurityModalOpen] = useState(false);
@@ -151,6 +159,7 @@ export function AdminPage() {
     if (clean === '/admin/media') return 'media';
     if (clean === '/admin/pages' || clean.startsWith('/admin/pages/')) return 'pages';
     if (clean === '/admin/homepage') return 'homepage';
+    if (clean === '/admin/prescriptions') return 'prescriptions';
     return 'overview';
   });
   const [pagesEditTarget, setPagesEditTarget] = useState<number | 'new' | null>(() => {
@@ -436,6 +445,8 @@ export function AdminPage() {
       }
     } else if (clean === '/admin/homepage' && activeTab !== 'homepage') {
       setActiveTab('homepage');
+    } else if (clean === '/admin/prescriptions' && activeTab !== 'prescriptions') {
+      setActiveTab('prescriptions');
     }
   }, [path, activeTab]);
 
@@ -444,9 +455,24 @@ export function AdminPage() {
     setAuthFormError('');
     setAuthSubmitting(true);
     try {
-      const res = await api.adminLogin(loginUsername.trim(), password);
-      setAdminSession(res.user, res.csrfToken);
-      setPassword('');
+      if (pending2faToken) {
+        const res = await api.admin2faLogin(pending2faToken, totpCode.trim());
+        setAdminSession(res.user, res.csrfToken);
+        setPending2faToken(null);
+        setTotpCode('');
+        setPassword('');
+      } else {
+        const res = await api.adminLogin(loginUsername.trim(), password);
+        if (res.requires2FA && res.pendingToken) {
+          setPending2faToken(res.pendingToken);
+          setTotpCode('');
+          return;
+        }
+        if (res.user && res.csrfToken) {
+          setAdminSession(res.user, res.csrfToken);
+          setPassword('');
+        }
+      }
     } catch (err) {
       setAuthFormError(err instanceof Error ? err.message : 'Login failed');
     } finally {
@@ -799,37 +825,79 @@ export function AdminPage() {
             </form>
           ) : (
             <form onSubmit={handleLogin} className="mt-4 space-y-4">
-              <h1 className="font-display text-3xl text-[#141412]">{t.admin.loginTitle}</h1>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[#5E5952]">{t.admin.username}</label>
-                <input
-                  required
-                  autoComplete="username"
-                  placeholder="admin"
-                  value={loginUsername}
-                  onChange={(e) => setLoginUsername(e.target.value)}
-                  className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[#5E5952]">{t.admin.password}</label>
-                <input
-                  required
-                  type="password"
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm"
-                />
-              </div>
+              <h1 className="font-display text-3xl text-[#141412]">
+                {pending2faToken
+                  ? isAr
+                    ? 'التحقق بخطوتين (2FA)'
+                    : 'Two-Factor Verification'
+                  : t.admin.loginTitle}
+              </h1>
+              {pending2faToken ? (
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#5E5952]">
+                    {isAr
+                      ? 'أدخل رمز Google Authenticator (6 أرقام) أو رمز استرداد'
+                      : 'Enter 6-digit Authenticator code or backup code'}
+                  </label>
+                  <input
+                    required
+                    dir="ltr"
+                    autoFocus
+                    placeholder="123456"
+                    value={totpCode}
+                    onChange={(e) => setTotpCode(e.target.value)}
+                    className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-center font-mono text-base tracking-widest"
+                  />
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#5E5952]">{t.admin.username}</label>
+                    <input
+                      required
+                      autoComplete="username"
+                      placeholder="admin"
+                      value={loginUsername}
+                      onChange={(e) => setLoginUsername(e.target.value)}
+                      className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#5E5952]">{t.admin.password}</label>
+                    <input
+                      required
+                      type="password"
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="w-full rounded-md border border-[#E2DDD5] bg-[#F7F5F2] px-3 py-2.5 text-sm"
+                    />
+                  </div>
+                </>
+              )}
               {authFormError && <p className="text-xs text-[#8B3A2E]">{authFormError}</p>}
-              <button
-                type="submit"
-                disabled={authSubmitting}
-                className="w-full rounded-md bg-[#141412] py-3 text-sm font-medium text-[#FFFFFF] disabled:opacity-50"
-              >
-                {t.admin.signIn}
-              </button>
+              <div className="flex gap-2">
+                {pending2faToken && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPending2faToken(null);
+                      setTotpCode('');
+                      setAuthFormError('');
+                    }}
+                    className="rounded-md border border-[#E2DDD5] px-4 py-3 text-sm font-medium text-[#5E5952]"
+                  >
+                    {isAr ? 'رجوع' : 'Back'}
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={authSubmitting}
+                  className="flex-1 rounded-md bg-[#141412] py-3 text-sm font-medium text-[#FFFFFF] disabled:opacity-50"
+                >
+                  {pending2faToken ? (isAr ? 'تأكيد الدخول' : 'Verify & Sign In') : t.admin.signIn}
+                </button>
+              </div>
             </form>
           )}
         </div>
@@ -849,6 +917,7 @@ export function AdminPage() {
     { id: 'brands', label: t.admin.brands, icon: Tag, perm: 'products:read' },
     { id: 'categories', label: t.admin.categories, icon: FolderTree, perm: 'products:read' },
     { id: 'orders', label: t.admin.orders, icon: ClipboardList, perm: 'orders:read' },
+    { id: 'prescriptions', label: isAr ? 'كشوف النظارات' : 'Prescriptions', icon: Glasses, perm: 'orders:read_rx' },
     { id: 'inventory', label: t.admin.inventory, icon: Boxes, perm: 'inventory:write' },
     { id: 'promotions', label: isAr ? 'الكوبونات' : 'Promotions', icon: Percent, perm: 'promotions:write' },
     { id: 'customers', label: isAr ? 'العملاء' : 'Customers', icon: Users, perm: 'customers:read' },
@@ -1761,10 +1830,11 @@ export function AdminPage() {
 
                       {rxObj && hasPermission('orders:read_rx') && (
                         <div className="mt-3 rounded border border-[#D8C9AB] bg-[#FBF8F1] p-3 text-[11px] text-[#5C4C2E]">
-                          <p className="font-semibold">Rx Data (Restricted Access)</p>
-                          <p className="mt-1 tabular-nums">
-                            {JSON.stringify(rxObj)}
-                          </p>
+                          <p className="mb-1.5 font-semibold">{isAr ? 'بيانات كشف النظارة (وصول مقيد)' : 'Rx Data (Restricted Access)'}</p>
+                          <PrescriptionSummary
+                            rx={rxObj as Partial<PrescriptionRecord> & Record<string, unknown>}
+                            locale={locale}
+                          />
                           {rxUploadId && (
                             <div className="mt-2">
                               {rxLinkMap[rxUploadId] ? (
@@ -1916,6 +1986,16 @@ export function AdminPage() {
                 </ul>
               </div>
             </div>
+          )}
+
+          {activeTab === 'prescriptions' && hasPermission('orders:read_rx') && (
+            <PrescriptionsManager
+              locale={locale}
+              csrfToken={csrfToken}
+              canEdit={hasPermission('orders:write')}
+              canManageOtpSettings={hasPermission('settings:write')}
+              toast={panelToast}
+            />
           )}
 
           {activeTab === 'promotions' && hasPermission('promotions:write') && (
@@ -2715,6 +2795,8 @@ export function AdminPage() {
                 {isAr ? 'حفظ البيانات' : 'Save Profile'}
               </button>
             </form>
+
+            <Admin2faPanel locale={locale} csrfToken={csrfToken} toast={panelToast} />
           </div>
         </div>
       )}

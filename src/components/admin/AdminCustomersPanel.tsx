@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Save, Search, Trash2 } from 'lucide-react';
+import { Save, Search, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
 import { api } from '../../services/api';
+import type { TrustStatus } from '../../types/prescriptions';
 import type { Locale } from '../../types/store';
 import { formatEGP } from '../../utils/money';
 
@@ -10,6 +11,7 @@ interface CustomerRow {
   phone: string;
   email: string;
   notes: string;
+  trust_status?: TrustStatus;
   orders_count: number;
   total_spent_piastres: number;
   created_at: string;
@@ -76,6 +78,16 @@ export function AdminCustomersPanel({
     }
   };
 
+  const handleTrustChange = async (id: number, status: TrustStatus) => {
+    try {
+      await api.adminUpdateCustomerTrust(id, status, csrfToken);
+      setCustomers((prev) => prev.map((c) => (c.id === id ? { ...c, trust_status: status } : c)));
+      toast(isAr ? 'تم تحديث حالة الثقة.' : 'Trust status updated.', 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Trust update failed', 'error');
+    }
+  };
+
   const handleDeleteSub = async (id: number) => {
     try {
       await api.adminDeleteSubscriber(id, csrfToken);
@@ -123,48 +135,70 @@ export function AdminCustomersPanel({
               <th className="px-4 py-3 text-start">{isAr ? 'الهاتف' : 'Phone'}</th>
               <th className="px-4 py-3 text-start">{isAr ? 'الطلبات' : 'Orders'}</th>
               <th className="px-4 py-3 text-start">{isAr ? 'إجمالي الإنفاق' : 'Total Spent'}</th>
+              <th className="px-4 py-3 text-start">{isAr ? 'حالة الثقة' : 'Trust'}</th>
               <th className="px-4 py-3 text-start">{isAr ? 'ملاحظات داخلية' : 'Internal Notes'}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[#EFECE6]">
             {customers.length === 0 ? (
               <tr>
-                <td colSpan={5} className="px-4 py-8 text-center text-[#7D766D]">
+                <td colSpan={6} className="px-4 py-8 text-center text-[#7D766D]">
                   {isAr ? 'لا يوجد عملاء مسجلون.' : 'No customers found.'}
                 </td>
               </tr>
             ) : (
-              customers.map((c) => (
-                <tr key={c.id}>
-                  <td className="px-4 py-3">
-                    <p className="font-medium text-[#141412]">{c.full_name}</p>
-                    {c.email && <p className="text-[11px] text-[#7D766D]">{c.email}</p>}
-                  </td>
-                  <td className="px-4 py-3 tabular-nums">{c.phone}</td>
-                  <td className="px-4 py-3 tabular-nums">{c.orders_count}</td>
-                  <td className="px-4 py-3 font-semibold tabular-nums">
-                    {formatEGP(Number(c.total_spent_piastres || 0), locale)}
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        value={noteDrafts[c.id] ?? ''}
-                        onChange={(e) => setNoteDrafts((p) => ({ ...p, [c.id]: e.target.value }))}
-                        placeholder={isAr ? 'أضف ملاحظة...' : 'Add note...'}
-                        className="w-full min-w-[160px] rounded border border-[#E2DDD5] bg-[#F7F5F2] px-2 py-1 text-xs"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleSaveNote(c.id)}
-                        className="rounded border border-[#E2DDD5] p-1.5 hover:bg-[#EFECE6]"
-                        title={isAr ? 'حفظ' : 'Save'}
-                      >
-                        <Save className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))
+              customers.map((c) => {
+                const trust: TrustStatus = c.trust_status || 'new';
+                return (
+                  <tr key={c.id}>
+                    <td className="px-4 py-3">
+                      <p className="font-medium text-[#141412]">{c.full_name}</p>
+                      {c.email && <p className="text-[11px] text-[#7D766D]">{c.email}</p>}
+                    </td>
+                    <td className="px-4 py-3 tabular-nums" dir="ltr">{c.phone}</td>
+                    <td className="px-4 py-3 tabular-nums">{c.orders_count}</td>
+                    <td className="px-4 py-3 font-semibold tabular-nums">
+                      {formatEGP(Number(c.total_spent_piastres || 0), locale)}
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-1.5">
+                        {trust === 'trusted' ? (
+                          <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : trust === 'blocked' ? (
+                          <ShieldAlert className="h-3.5 w-3.5 text-[#8B3A2E]" />
+                        ) : null}
+                        <select
+                          value={trust}
+                          onChange={(e) => handleTrustChange(c.id, e.target.value as TrustStatus)}
+                          className="rounded border border-[#E2DDD5] bg-[#F7F5F2] px-2 py-1 text-[11px]"
+                        >
+                          <option value="trusted">{isAr ? 'موثوق' : 'Trusted'}</option>
+                          <option value="new">{isAr ? 'جديد' : 'New'}</option>
+                          <option value="blocked">{isAr ? 'محظور' : 'Blocked'}</option>
+                        </select>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          value={noteDrafts[c.id] ?? ''}
+                          onChange={(e) => setNoteDrafts((p) => ({ ...p, [c.id]: e.target.value }))}
+                          placeholder={isAr ? 'أضف ملاحظة...' : 'Add note...'}
+                          className="w-full min-w-[160px] rounded border border-[#E2DDD5] bg-[#F7F5F2] px-2 py-1 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleSaveNote(c.id)}
+                          className="rounded border border-[#E2DDD5] p-1.5 hover:bg-[#EFECE6]"
+                          title={isAr ? 'حفظ' : 'Save'}
+                        >
+                          <Save className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>

@@ -12,6 +12,15 @@ import type {
   SiteSettings,
 } from '../types/store';
 import type { DynamicPageSummary } from '../types/cms';
+import type { OtpChannel, PrescriptionRecord, TrustStatus } from '../types/prescriptions';
+
+export interface RxSessionState {
+  token: string;
+  channel: OtpChannel;
+  phone?: string;
+  email?: string;
+  trustStatus: TrustStatus;
+}
 
 interface Toast {
   id: number;
@@ -59,6 +68,11 @@ interface StoreContextValue {
   hasPermission: (perm: string) => boolean;
   lastOrder: OrderSummary | null;
   setLastOrder: (order: OrderSummary | null) => void;
+  // Customer prescription OTP session held strictly in React memory
+  rxSession: RxSessionState | null;
+  setRxSession: (session: RxSessionState | null) => void;
+  selectedPrescription: PrescriptionRecord | null;
+  setSelectedPrescription: (rx: PrescriptionRecord | null) => void;
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null);
@@ -101,6 +115,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [adminUser, setAdminUser] = useState<AdminUser | null>(null);
   const [csrfToken, setCsrfToken] = useState<string | null>(null);
   const [lastOrder, setLastOrder] = useState<OrderSummary | null>(null);
+  const [rxSession, setRxSession] = useState<RxSessionState | null>(null);
+  const [selectedPrescription, setSelectedPrescription] = useState<PrescriptionRecord | null>(null);
 
   const dir: 'ltr' | 'rtl' = locale === 'ar' ? 'rtl' : 'ltr';
   const t = useMemo(() => getTranslation(locale), [locale]);
@@ -327,6 +343,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     hasPermission,
     lastOrder,
     setLastOrder,
+    rxSession,
+    setRxSession,
+    selectedPrescription,
+    setSelectedPrescription,
   };
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

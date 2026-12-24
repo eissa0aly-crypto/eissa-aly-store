@@ -8,6 +8,7 @@ import {
 import { scheduleCatalogRefresh } from './catalogCache';
 import { baseSecurityHeaders, DEFAULT_PRIMARY_ORIGIN, errorResponse, jsonResponse } from './config';
 import { createCloudflareDataAdapter, DATA_LAYER_COMPATIBILITY_MATRIX } from './dataAccess/cloudflareAdapter';
+import { markCustomerTrustedByOrder } from './prescriptions';
 import {
   isBlockedHost,
   loadDomainConfig,
@@ -735,6 +736,9 @@ export async function handleEnterpriseRoutes(
         existing.id
       )
       .run();
+    if (body.payment_status === 'paid') {
+      await markCustomerTrustedByOrder(env.DB, orderId);
+    }
     await writeAuditLog(env.DB, auth, 'payment.update', 'payment', existing.id, {
       orderId,
       payment_status: body.payment_status,
@@ -866,7 +870,8 @@ export async function handleEnterpriseRoutes(
       binds.push(pat, pat, pat);
     }
     const res = await env.DB.prepare(
-      `SELECT c.id, c.full_name, c.phone, c.email, c.notes, c.created_at,
+      `SELECT c.id, c.full_name, c.phone, c.email, c.notes,
+              COALESCE(c.trust_status, 'new') AS trust_status, c.created_at,
               COUNT(o.id) AS orders_count,
               COALESCE(SUM(CASE WHEN o.status != 'cancelled' THEN o.total_piastres ELSE 0 END), 0) AS total_spent_piastres
        FROM customers c

@@ -69,6 +69,22 @@ export interface Env {
   APP_URL?: string;
   PAYMOB_API_KEY?: string;
   PAYMOB_HMAC_SECRET?: string;
+  // Multi-channel OTP & Verification (all optional)
+  TELEGRAM_BOT_TOKEN?: string;
+  TELEGRAM_BOT_USERNAME?: string;
+  TELEGRAM_WEBHOOK_SECRET?: string;
+  MAILJET_API_KEY?: string;
+  MAILJET_SECRET?: string;
+  MAILJET_FROM_EMAIL?: string;
+  MAILJET_FROM_NAME?: string;
+  WHATSAPP_ACCESS_TOKEN?: string;
+  WHATSAPP_PHONE_NUMBER_ID?: string;
+  WHATSAPP_BUSINESS_NUMBER?: string;
+  WHATSAPP_VERIFY_TOKEN?: string;
+  WHATSAPP_APP_SECRET?: string;
+  TEXTBEE_API_KEY?: string;
+  TEXTBEE_DEVICE_ID?: string;
+  ADMIN_2FA_ENABLED?: string;
 }
 
 export type RoleName =

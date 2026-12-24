@@ -15,6 +15,15 @@ import type { ThemeApiResponse, ThemeConfig } from '../theme/ThemeConfig';
 import type { FontApiResponse, FontConfig } from '../theme/fontEngine';
 import type { DynamicPageRecord, DynamicPageSummary, MediaFileItem, PageBlock } from '../types/cms';
 import type { HomepageApiResponse, HomepageConfig } from '../types/homepage';
+import type {
+  AdminOtpChannelsResponse,
+  OtpChannel,
+  OtpChannelSettings,
+  PrescriptionDraft,
+  PrescriptionRecord,
+  PublicOtpChannelsResponse,
+  TrustStatus,
+} from '../types/prescriptions';
 
 export interface ProductQueryParams {
   q?: string;
@@ -236,10 +245,22 @@ export const api = {
     });
   },
 
-  adminLogin: (username: string, password: string) =>
-    apiFetch<{ ok: boolean; user: AdminUser; csrfToken: string }>('/api/v1/admin/login', {
+  adminLogin: (username: string, password: string, totpCode?: string) =>
+    apiFetch<{
+      ok: boolean;
+      requires2FA?: boolean;
+      pendingToken?: string;
+      user?: AdminUser;
+      csrfToken?: string;
+    }>('/api/v1/admin/login', {
       method: 'POST',
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, password, ...(totpCode ? { totpCode } : {}) }),
+    }),
+
+  admin2faLogin: (pendingToken: string, code: string) =>
+    apiFetch<{ ok: boolean; user: AdminUser; csrfToken: string }>('/api/v1/admin/2fa/login', {
+      method: 'POST',
+      body: JSON.stringify({ pendingToken, code }),
     }),
 
   adminLogout: (csrfToken?: string | null) =>
@@ -1147,4 +1168,193 @@ export const api = {
     ),
   adminDeletePage: (id: number, csrfToken: string | null) =>
     apiFetch<{ ok: boolean; id: number }>(`/api/v1/admin/pages/${id}`, { method: 'DELETE' }, csrfToken),
+
+  // Prescriptions & Multi-Channel OTP (customer + admin)
+  getPrescriptionChannels: () =>
+    apiFetch<PublicOtpChannelsResponse>('/api/v1/prescriptions/channels', { cache: 'no-store' }),
+
+  requestOtp: (payload: { channel: OtpChannel; phone?: string; email?: string; purpose?: string }) =>
+    apiFetch<{
+      ok: boolean;
+      channel: OtpChannel;
+      sessionId?: string;
+      deepLink?: string;
+      botUsername?: string;
+      code?: string;
+      waLink?: string;
+      email?: string;
+      phone?: string;
+      expiresAt?: string;
+      availableChannels?: OtpChannel[];
+    }>('/api/v1/prescriptions/otp/request', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  verifyEmailOtp: (email: string, code: string, purpose = 'prescription_verify') =>
+    apiFetch<{
+      ok: boolean;
+      sessionId: string;
+      verificationToken: string;
+      channel: 'email';
+      email: string;
+      trustStatus: TrustStatus;
+    }>('/api/v1/prescriptions/otp/email/verify', {
+      method: 'POST',
+      body: JSON.stringify({ email, code, purpose }),
+    }),
+
+  verifySmsOtp: (phone: string, code: string) =>
+    apiFetch<{
+      ok: boolean;
+      sessionId: string;
+      verificationToken: string;
+      channel: 'sms';
+      phone: string;
+      trustStatus: TrustStatus;
+    }>('/api/v1/prescriptions/otp/sms/verify', {
+      method: 'POST',
+      body: JSON.stringify({ phone, code }),
+    }),
+
+  pollVerificationSession: (sessionId: string) =>
+    apiFetch<{
+      verified: boolean;
+      expired?: boolean;
+      channel?: string;
+      phone?: string | null;
+      email?: string | null;
+      trustStatus?: TrustStatus;
+      verificationToken?: string;
+    }>(`/api/v1/prescriptions/session-status/${encodeURIComponent(sessionId)}`, { cache: 'no-store' }),
+
+  listMyPrescriptions: (rxToken: string) =>
+    apiFetch<{ prescriptions: PrescriptionRecord[]; trustStatus?: TrustStatus }>('/api/v1/prescriptions', {
+      headers: { 'X-Rx-Token': rxToken },
+      cache: 'no-store',
+    }),
+
+  createPrescription: (payload: PrescriptionDraft, rxToken?: string | null, csrfToken?: string | null) =>
+    apiFetch<{ ok: boolean; id: number; prescription: PrescriptionRecord }>(
+      '/api/v1/prescriptions',
+      {
+        method: 'POST',
+        headers: rxToken ? { 'X-Rx-Token': rxToken } : undefined,
+        body: JSON.stringify({ ...payload, verificationToken: rxToken || undefined }),
+      },
+      csrfToken
+    ),
+
+  updatePrescription: (id: number, payload: Partial<PrescriptionDraft>, rxToken?: string | null, csrfToken?: string | null) =>
+    apiFetch<{ ok: boolean; prescription: PrescriptionRecord }>(
+      `/api/v1/prescriptions/${id}`,
+      {
+        method: 'PUT',
+        headers: rxToken ? { 'X-Rx-Token': rxToken } : undefined,
+        body: JSON.stringify(payload),
+      },
+      csrfToken
+    ),
+
+  deletePrescription: (id: number, rxToken?: string | null, csrfToken?: string | null) =>
+    apiFetch<{ ok: boolean; id: number }>(
+      `/api/v1/prescriptions/${id}`,
+      {
+        method: 'DELETE',
+        headers: rxToken ? { 'X-Rx-Token': rxToken } : undefined,
+      },
+      csrfToken
+    ),
+
+  uploadPrescriptionImage: (id: number, file: File, rxToken?: string | null, csrfToken?: string | null) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return apiFetch<{ ok: boolean; uploadId: string; prescription_image_url: string; signedUrl: string }>(
+      `/api/v1/prescriptions/${id}/image`,
+      {
+        method: 'POST',
+        headers: rxToken ? { 'X-Rx-Token': rxToken } : undefined,
+        body: fd,
+      },
+      csrfToken
+    );
+  },
+
+  // Admin Prescriptions & OTP Config & Customer Trust
+  adminGetPrescriptions: (params?: {
+    type?: string;
+    trust_status?: string;
+    channel?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.type) qs.set('type', params.type);
+    if (params?.trust_status) qs.set('trust_status', params.trust_status);
+    if (params?.channel) qs.set('channel', params.channel);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.offset) qs.set('offset', String(params.offset));
+    const qStr = qs.toString();
+    return apiFetch<{ prescriptions: PrescriptionRecord[]; total: number; limit: number; offset: number }>(
+      `/api/v1/admin/prescriptions${qStr ? `?${qStr}` : ''}`,
+      { cache: 'no-store' }
+    );
+  },
+
+  adminUpdatePrescription: (
+    id: number,
+    payload: Partial<PrescriptionDraft> & { customer_trust_status?: TrustStatus },
+    csrfToken: string | null
+  ) =>
+    apiFetch<{ ok: boolean; prescription: PrescriptionRecord }>(
+      `/api/v1/admin/prescriptions/${id}`,
+      { method: 'PUT', body: JSON.stringify(payload) },
+      csrfToken
+    ),
+
+  adminDeletePrescription: (id: number, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean; id: number }>(`/api/v1/admin/prescriptions/${id}`, { method: 'DELETE' }, csrfToken),
+
+  adminUpdateCustomerTrust: (customerId: number, status: TrustStatus, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean; id: number; status: TrustStatus }>(
+      `/api/v1/admin/customers/${customerId}/trust`,
+      { method: 'PUT', body: JSON.stringify({ status }) },
+      csrfToken
+    ),
+
+  adminGetOtpChannels: () =>
+    apiFetch<AdminOtpChannelsResponse>('/api/v1/admin/otp-channels', { cache: 'no-store' }),
+
+  adminUpdateOtpChannels: (settings: Partial<OtpChannelSettings>, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean } & AdminOtpChannelsResponse>(
+      '/api/v1/admin/otp-channels',
+      { method: 'PUT', body: JSON.stringify(settings) },
+      csrfToken
+    ),
+
+  // Admin Staff 2FA (TOTP)
+  admin2faStatus: () =>
+    apiFetch<{ enabled: boolean; backupCodesRemaining: number; globalEnabled: boolean }>('/api/v1/admin/2fa/status', {
+      cache: 'no-store',
+    }),
+  admin2faSetup: (csrfToken: string | null) =>
+    apiFetch<{ ok: boolean; secret: string; otpauthUri: string }>(
+      '/api/v1/admin/2fa/setup',
+      { method: 'POST' },
+      csrfToken
+    ),
+  admin2faVerify: (code: string, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean; enabled: boolean; backupCodes: string[] }>(
+      '/api/v1/admin/2fa/verify',
+      { method: 'POST', body: JSON.stringify({ code }) },
+      csrfToken
+    ),
+  admin2faDisable: (code: string, csrfToken: string | null) =>
+    apiFetch<{ ok: boolean; enabled: boolean }>(
+      '/api/v1/admin/2fa/disable',
+      { method: 'POST', body: JSON.stringify({ code }) },
+      csrfToken
+    ),
 };

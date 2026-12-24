@@ -131,6 +131,27 @@ const migration0014Sql = fs.readFileSync(
 );
 sqlite.exec(migration0014Sql);
 
+// Idempotently apply migrations/0017_prescriptions.sql (guard ALTER TABLE columns via PRAGMA)
+const migration0017Raw = fs.readFileSync(
+  path.resolve(process.cwd(), 'migrations', '0017_prescriptions.sql'),
+  'utf-8'
+);
+const migration0017NoAlter = migration0017Raw
+  .split('\n')
+  .filter((line) => !line.trim().toUpperCase().startsWith('ALTER TABLE '))
+  .join('\n');
+sqlite.exec(migration0017NoAlter);
+const additive0017Columns: Array<[string, string, string]> = [
+  ['customers', 'trust_status', "TEXT NOT NULL DEFAULT 'new'"],
+  ['orders', 'prescription_id', 'INTEGER NULL'],
+];
+for (const [table, col, def] of additive0017Columns) {
+  const cols = sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === col)) {
+    sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def};`);
+  }
+}
+
 function normalizeSqlParams(values: unknown[]): SQLInputValue[] {
   return values.map((v) => {
     if (v === undefined || v === null) return null;
@@ -326,6 +347,21 @@ const env: Env = {
   ENVIRONMENT: process.env.ENVIRONMENT || 'preview',
   PAYMOB_API_KEY: process.env.PAYMOB_API_KEY,
   PAYMOB_HMAC_SECRET: process.env.PAYMOB_HMAC_SECRET,
+  TELEGRAM_BOT_TOKEN: process.env.TELEGRAM_BOT_TOKEN,
+  TELEGRAM_BOT_USERNAME: process.env.TELEGRAM_BOT_USERNAME,
+  TELEGRAM_WEBHOOK_SECRET: process.env.TELEGRAM_WEBHOOK_SECRET,
+  MAILJET_API_KEY: process.env.MAILJET_API_KEY,
+  MAILJET_SECRET: process.env.MAILJET_SECRET,
+  MAILJET_FROM_EMAIL: process.env.MAILJET_FROM_EMAIL,
+  MAILJET_FROM_NAME: process.env.MAILJET_FROM_NAME,
+  WHATSAPP_ACCESS_TOKEN: process.env.WHATSAPP_ACCESS_TOKEN,
+  WHATSAPP_PHONE_NUMBER_ID: process.env.WHATSAPP_PHONE_NUMBER_ID,
+  WHATSAPP_BUSINESS_NUMBER: process.env.WHATSAPP_BUSINESS_NUMBER,
+  WHATSAPP_VERIFY_TOKEN: process.env.WHATSAPP_VERIFY_TOKEN,
+  WHATSAPP_APP_SECRET: process.env.WHATSAPP_APP_SECRET,
+  TEXTBEE_API_KEY: process.env.TEXTBEE_API_KEY,
+  TEXTBEE_DEVICE_ID: process.env.TEXTBEE_DEVICE_ID,
+  ADMIN_2FA_ENABLED: process.env.ADMIN_2FA_ENABLED,
 };
 
 async function startServer() {

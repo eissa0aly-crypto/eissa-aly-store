@@ -87,6 +87,7 @@ export function Footer() {
               {t.footer.clientCare}
             </h3>
             <ul className="mt-4 space-y-2.5">
+              {link(locale === 'ar' ? 'وصفاتي الطبية (كشف النظارة)' : 'My Prescriptions (Eye Rx)', '/account/prescriptions')}
               {link(t.pages.aboutTitle, '/about')}
               {link(t.pages.contactTitle, '/contact')}
               {link(t.pages.shippingTitle, '/shipping-policy')}

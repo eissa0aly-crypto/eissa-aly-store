@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, Check, CheckCircle2, Copy, Minus, Plus, Printer, Smartphone, Trash2 } from 'lucide-react';
+import { AlertCircle, Check, CheckCircle2, Copy, Glasses, Minus, Plus, Printer, ShieldCheck, Smartphone, Trash2 } from 'lucide-react';
 import { AutoCarousel } from '../components/AutoCarousel';
+import { PrescriptionForm } from '../components/PrescriptionForm';
+import { PrescriptionOtpWidget } from '../components/PrescriptionOtpWidget';
+import { PrescriptionSummary } from '../components/PrescriptionSummary';
 import { useStore } from '../context/StoreContext';
 import { api } from '../services/api';
+import type { PrescriptionDraft, PrescriptionRecord } from '../types/prescriptions';
 import type { OrderSummary, ShippingOption } from '../types/store';
 import { formatEGP } from '../utils/money';
 
@@ -210,7 +214,22 @@ export function CartPage() {
 }
 
 export function CheckoutPage() {
-  const { locale, t, cart, cartSubtotalPiastres, clearCart, navigate, setLastOrder, toast, search, settings } = useStore();
+  const {
+    locale,
+    t,
+    cart,
+    cartSubtotalPiastres,
+    clearCart,
+    navigate,
+    setLastOrder,
+    toast,
+    search,
+    settings,
+    rxSession,
+    setRxSession,
+    selectedPrescription,
+    setSelectedPrescription,
+  } = useStore();
   const initialCoupon = new URLSearchParams(search).get('coupon') || '';
 
   const codEnabled = settings.payment_config?.codEnabled !== false;
@@ -261,10 +280,45 @@ export function CheckoutPage() {
     window.setTimeout(() => setCopiedWallet(false), 1800);
   };
 
-  const hasPrescription = useMemo(
-    () => cart.some((i) => Boolean(i.prescription) || i.productType === 'prescription_lens'),
+  const [savedRxList, setSavedRxList] = useState<PrescriptionRecord[]>([]);
+  const [rxMode, setRxMode] = useState<'none' | 'saved' | 'new' | 'verify'>(() =>
+    selectedPrescription ? 'saved' : 'none'
+  );
+  const [inlineRxDraft, setInlineRxDraft] = useState<PrescriptionDraft | null>(null);
+  const [inlineRxSaving, setInlineRxSaving] = useState(false);
+
+  const hasContacts = useMemo(() => cart.some((i) => i.productType === 'contact_lens'), [cart]);
+  const hasOptical = useMemo(
+    () => cart.some((i) => i.productType === 'optical_frame' || i.productType === 'prescription_lens'),
     [cart]
   );
+  const needsPrescription = hasContacts || hasOptical || cart.some((i) => Boolean(i.prescription));
+  const hasPrescription = useMemo(
+    () =>
+      Boolean(
+        selectedPrescription ||
+          inlineRxDraft ||
+          cart.some((i) => Boolean(i.prescription) || i.productType === 'prescription_lens')
+      ),
+    [cart, selectedPrescription, inlineRxDraft]
+  );
+  const lockedRxType = hasContacts && !hasOptical ? 'contacts' : undefined;
+
+  useEffect(() => {
+    if (!rxSession?.token || !needsPrescription) return;
+    let active = true;
+    api
+      .listMyPrescriptions(rxSession.token)
+      .then((res) => {
+        if (active) setSavedRxList(res.prescriptions || []);
+      })
+      .catch(() => {
+        // Ignore transient fetch failures in checkout
+      });
+    return () => {
+      active = false;
+    };
+  }, [rxSession?.token, needsPrescription]);
 
   useEffect(() => {
     api
@@ -352,6 +406,11 @@ export function CheckoutPage() {
     }
     setSubmitting(true);
     try {
+      const prescriptionSnapshot = selectedPrescription
+        ? (selectedPrescription as unknown as Record<string, unknown>)
+        : inlineRxDraft
+        ? (inlineRxDraft as unknown as Record<string, unknown>)
+        : undefined;
       const res = await api.createOrder(
         {
           customerName: customerName.trim(),
@@ -367,6 +426,8 @@ export function CheckoutPage() {
           walletReference: paymentMethod === 'wallet' ? walletReference.trim() : undefined,
           couponCode: couponCode.trim(),
           prescriptionConsent: hasPrescription ? rxConsent : false,
+          prescriptionId: selectedPrescription?.id || undefined,
+          prescriptionSnapshot,
           idempotencyKey,
           items: cart.map((i) => ({
             productId: i.productId,
@@ -379,6 +440,7 @@ export function CheckoutPage() {
         idempotencyKey
       );
       setLastOrder(res.order);
+      setSelectedPrescription(null);
       clearCart();
       setIdempotencyKey(
         typeof crypto !== 'undefined' && crypto.randomUUID
@@ -505,6 +567,200 @@ export function CheckoutPage() {
               </div>
             )}
           </div>
+
+          {needsPrescription && (
+            <div className="space-y-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-display flex items-center gap-2 text-2xl font-medium text-[var(--color-text)]">
+                  <Glasses className="h-5 w-5 text-[var(--color-primary)]" />
+                  <span>{locale === 'ar' ? 'كشف النظارة / العدسات (اختياري أو محفوظ)' : 'Eye Prescription (Saved or New)'}</span>
+                </h2>
+                {rxSession?.trustStatus === 'trusted' && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                    <ShieldCheck className="h-3 w-3" />
+                    {locale === 'ar' ? 'عميل موثوق' : 'Trusted Customer'}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setRxMode(rxSession ? 'saved' : 'verify')}
+                  className={`rounded-md border px-3 py-1.5 font-medium ${
+                    rxMode === 'saved' || rxMode === 'verify'
+                      ? 'border-[var(--color-primary)] bg-[var(--color-primary)] text-[var(--color-on-primary)]'
+                      : 'border-[var(--color-border)] bg-[var(--color-bg)]'
+                  }`}
+                >
+                  {locale === 'ar' ? 'استخدم وصفة محفوظة' : 'Use Saved Prescription'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRxMode('new')}
+                  className={`rounded-md border px-3 py-1.5 font-medium ${
+                    rxMode === 'new'
+                      ? 'border-[var(--color-primary)] bg-[var(--color-primary)] text-[var(--color-on-primary)]'
+                      : 'border-[var(--color-border)] bg-[var(--color-bg)]'
+                  }`}
+                >
+                  {locale === 'ar' ? 'إدخال كشف جديد' : 'Enter New Prescription'}
+                </button>
+                {(selectedPrescription || inlineRxDraft) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedPrescription(null);
+                      setInlineRxDraft(null);
+                      setRxMode('none');
+                    }}
+                    className="rounded-md border border-[var(--color-border)] px-3 py-1.5 text-[var(--color-danger)]"
+                  >
+                    {locale === 'ar' ? 'إزالة الكشف المرفق' : 'Remove Attached Rx'}
+                  </button>
+                )}
+              </div>
+
+              {selectedPrescription && (
+                <div className="rounded-lg border border-[var(--color-primary)] bg-[var(--color-bg)] p-4">
+                  <div className="mb-2 flex items-center justify-between text-xs">
+                    <span className="font-semibold text-[var(--color-text)]">
+                      {locale === 'ar' ? 'الكشف المرفق:' : 'Attached Prescription:'} {selectedPrescription.customer_name}
+                    </span>
+                    <span className="rounded bg-[var(--color-surface-soft)] px-2 py-0.5 text-[10px]">
+                      {selectedPrescription.prescription_type === 'contacts'
+                        ? locale === 'ar'
+                          ? 'عدسات'
+                          : 'Contacts'
+                        : locale === 'ar'
+                        ? 'نظارة'
+                        : 'Glasses'}
+                    </span>
+                  </div>
+                  <PrescriptionSummary
+                    rx={selectedPrescription as unknown as Partial<PrescriptionRecord> & Record<string, unknown>}
+                    locale={locale}
+                  />
+                </div>
+              )}
+
+              {!selectedPrescription && inlineRxDraft && (
+                <div className="rounded-lg border border-[var(--color-primary)] bg-[var(--color-bg)] p-4">
+                  <p className="mb-2 text-xs font-semibold text-[var(--color-text)]">
+                    {locale === 'ar' ? 'تم تجهيز الكشف الجديد لإرفاقه بالطلب:' : 'New prescription ready to attach:'}{' '}
+                    {inlineRxDraft.customer_name}
+                  </p>
+                  <PrescriptionSummary
+                    rx={inlineRxDraft as unknown as Partial<PrescriptionRecord> & Record<string, unknown>}
+                    locale={locale}
+                  />
+                </div>
+              )}
+
+              {rxMode === 'verify' && !rxSession && (
+                <PrescriptionOtpWidget
+                  locale={locale}
+                  initialPhone={phone}
+                  initialEmail={email}
+                  onVerified={(result) => {
+                    setRxSession(result);
+                    setRxMode('saved');
+                    if (result.phone && !phone) setPhone(result.phone);
+                    if (result.email && !email) setEmail(result.email);
+                    toast(locale === 'ar' ? 'تم التحقق! اختر وصفتك المحفوظة.' : 'Verified! Pick a saved prescription.', 'success');
+                  }}
+                />
+              )}
+
+              {rxMode === 'saved' && rxSession && (
+                <div className="space-y-2">
+                  {savedRxList.length === 0 ? (
+                    <p className="text-xs text-[var(--color-text-muted)]">
+                      {locale === 'ar' ? 'لا توجد وصفات محفوظة لحسابك بعد. يمكنك إدخال كشف جديد.' : 'No saved prescriptions found yet. Enter a new one below.'}
+                    </p>
+                  ) : (
+                    savedRxList.map((rx) => (
+                      <button
+                        key={rx.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedPrescription(rx);
+                          setInlineRxDraft(null);
+                          setRxConsent(true);
+                          if (rx.customer_name && !customerName) setCustomerName(rx.customer_name);
+                          if (rx.customer_phone && !phone) setPhone(rx.customer_phone);
+                          if (rx.customer_email && !email) setEmail(rx.customer_email);
+                        }}
+                        className={`w-full rounded-lg border p-3 text-start text-xs transition-colors ${
+                          selectedPrescription?.id === rx.id
+                            ? 'border-[var(--color-primary)] bg-[var(--color-surface-soft)]'
+                            : 'border-[var(--color-border)] bg-[var(--color-bg)] hover:border-[var(--color-primary)]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between font-semibold text-[var(--color-text)]">
+                          <span>{rx.customer_name}</span>
+                          <span className="font-mono text-[11px] opacity-75" dir="ltr">{rx.customer_phone}</span>
+                        </div>
+                        <div className="mt-2">
+                          <PrescriptionSummary
+                            rx={rx as unknown as Partial<PrescriptionRecord> & Record<string, unknown>}
+                            locale={locale}
+                          />
+                        </div>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+
+              {rxMode === 'new' && (
+                <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] p-4">
+                  <PrescriptionForm
+                    locale={locale}
+                    lockedType={lockedRxType}
+                    initial={{
+                      customer_name: customerName,
+                      customer_phone: phone,
+                      customer_email: email,
+                    }}
+                    trustStatus={rxSession?.trustStatus}
+                    settings={settings}
+                    submitting={inlineRxSaving}
+                    submitLabel={locale === 'ar' ? 'إرفاق الكشف بالطلب' : 'Attach Prescription to Order'}
+                    onSubmit={async (draft, imageFile) => {
+                      setInlineRxSaving(true);
+                      try {
+                        if (rxSession?.token) {
+                          const res = await api.createPrescription(draft, rxSession.token);
+                          let saved = res.prescription;
+                          if (imageFile && saved?.id) {
+                            const img = await api.uploadPrescriptionImage(saved.id, imageFile, rxSession.token);
+                            saved = { ...saved, prescription_image_url: img.prescription_image_url };
+                          }
+                          setSelectedPrescription(saved);
+                          setInlineRxDraft(null);
+                          setSavedRxList((prev) => [saved, ...prev]);
+                        } else {
+                          setInlineRxDraft(draft);
+                          setSelectedPrescription(null);
+                        }
+                        if (draft.customer_name && !customerName) setCustomerName(draft.customer_name);
+                        if (draft.customer_phone && !phone) setPhone(draft.customer_phone);
+                        if (draft.customer_email && !email) setEmail(draft.customer_email);
+                        setRxMode('none');
+                        toast(locale === 'ar' ? 'تم إرفاق الكشف بالطلب.' : 'Prescription attached to order.', 'success');
+                      } catch (err) {
+                        toast(err instanceof Error ? err.message : 'Could not attach prescription', 'error');
+                      } finally {
+                        setInlineRxSaving(false);
+                      }
+                    }}
+                    onCancel={() => setRxMode('none')}
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
           {hasPrescription && (
             <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-[var(--color-primary)] bg-[var(--color-surface-soft)] p-5 text-xs leading-relaxed text-[var(--color-text)]">
@@ -989,6 +1245,19 @@ export function OrderConfirmationPage({ orderNumber }: { orderNumber: string }) 
         {rxStatus === 'pending_review' && (
           <div className="mt-6 rounded-lg border border-[var(--color-primary)] bg-[var(--color-surface-soft)] p-4 text-xs text-[var(--color-text-muted)]">
             {t.checkout.rxPendingNotice}
+          </div>
+        )}
+
+        {lookedUp.prescription && (
+          <div className="mt-6 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] p-4 text-xs">
+            <p className="mb-2 flex items-center gap-1.5 font-semibold text-[var(--color-text)]">
+              <Glasses className="h-4 w-4 text-[var(--color-primary)]" />
+              <span>{locale === 'ar' ? 'ملخص كشف النظارة المرفق' : 'Attached Prescription Summary'}</span>
+            </p>
+            <PrescriptionSummary
+              rx={lookedUp.prescription as Partial<PrescriptionRecord> & Record<string, unknown>}
+              locale={locale}
+            />
           </div>
         )}
 

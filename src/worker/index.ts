@@ -13,6 +13,8 @@ import {
 } from './auth';
 import { createCloudflareDataAdapter } from './dataAccess/cloudflareAdapter';
 import { handleEnterpriseRoutes } from './enterpriseRoutes';
+import { handlePrescriptionAndOtpRoutes, markCustomerTrustedByOrder } from './prescriptions';
+import { signPending2faToken, verifyAndConsumeBackupCode, verifyTotpCode } from './totp';
 import { DEFAULT_THEME_CONFIG, validateThemePayload, type ThemeConfig } from '../theme/ThemeConfig';
 import { DEFAULT_FONT_CONFIG, validateFontPayload, type FontConfig } from '../theme/fontEngine';
 import { PAGE_SLUG_RE, validateAndNormalizeBlocks } from '../types/cms';
@@ -187,7 +189,7 @@ async function handleApi(
         ...baseSecurityHeaders(requestId, corsOrigin),
         'Access-Control-Allow-Methods': 'GET,POST,PUT,PATCH,DELETE,OPTIONS',
         'Access-Control-Allow-Headers':
-          'Content-Type,Authorization,X-CSRF-Token,X-Requested-With,X-Bootstrap-Secret,Idempotency-Key',
+          'Content-Type,Authorization,X-CSRF-Token,X-Requested-With,X-Bootstrap-Secret,Idempotency-Key,X-Rx-Token',
       },
     });
   }
@@ -1023,6 +1025,8 @@ async function handleApi(
       couponCode?: string;
       idempotencyKey?: string;
       prescriptionConsent?: boolean;
+      prescriptionId?: number | null;
+      prescriptionSnapshot?: Record<string, unknown> | null;
       items?: Array<{
         productId: number;
         variantId?: number | null;
@@ -1451,38 +1455,115 @@ async function handleApi(
     }
 
     const orderNumber = generateOrderNumber();
-    const rxPayload = resolvedItems.find((i) => i.prescription)?.prescription || null;
-    const prescriptionStatus = hasPrescription ? 'pending_review' : 'not_required';
-
-    const orderIns = await env.DB.prepare(
-      `INSERT INTO orders (
-         order_number, customer_id, customer_name, phone, email, country_code, shipping_zone_id,
-         address_json, prescription_json, prescription_consent, prescription_status,
-         subtotal_piastres, shipping_piastres, discount_piastres, tax_piastres, total_piastres,
-         currency, coupon_code, status, notes, idempotency_key
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'EGP', ?, 'pending', ?, ?)`
-    )
-      .bind(
-        orderNumber,
-        customerId,
-        customerName,
-        phone,
-        email,
-        countryCode,
-        shippingOption.zoneId,
-        JSON.stringify({ countryCode, city, address, postalCode: cleanText(body.postalCode, 20) }),
-        rxPayload ? JSON.stringify(rxPayload) : null,
-        hasPrescription ? 1 : 0,
-        prescriptionStatus,
-        subtotalPiastres,
-        shippingPiastres,
-        discountPiastres,
-        totalPiastres,
-        appliedCoupon,
-        notes,
-        idempotencyKey || null
+    let linkedPrescriptionId: number | null = null;
+    let rxPayload: Record<string, unknown> | null = resolvedItems.find((i) => i.prescription)?.prescription || null;
+    if (body.prescriptionId && Number.isFinite(Number(body.prescriptionId))) {
+      const rxRow = await env.DB.prepare(
+        `SELECT * FROM prescriptions WHERE id = ? AND is_active = 1 LIMIT 1`
       )
-      .run();
+        .bind(Number(body.prescriptionId))
+        .first<Record<string, unknown>>();
+      if (rxRow) {
+        linkedPrescriptionId = Number(rxRow.id);
+        rxPayload = {
+          ...(rxPayload || {}),
+          prescription_id: rxRow.id,
+          prescription_type: rxRow.prescription_type,
+          customer_name: rxRow.customer_name,
+          customer_phone: rxRow.customer_phone,
+          od_sphere: rxRow.od_sphere,
+          od_cylinder: rxRow.od_cylinder,
+          od_axis: rxRow.od_axis,
+          od_add: rxRow.od_add,
+          od_pd: rxRow.od_pd,
+          os_sphere: rxRow.os_sphere,
+          os_cylinder: rxRow.os_cylinder,
+          os_axis: rxRow.os_axis,
+          os_add: rxRow.os_add,
+          os_pd: rxRow.os_pd,
+          ipd: rxRow.ipd,
+          contact_lens_brand: rxRow.contact_lens_brand,
+          contact_lens_type: rxRow.contact_lens_type,
+          contact_lens_base_curve: rxRow.contact_lens_base_curve,
+          contact_lens_diameter: rxRow.contact_lens_diameter,
+          od_contact_power: rxRow.od_contact_power,
+          os_contact_power: rxRow.os_contact_power,
+          contact_lens_quantity: rxRow.contact_lens_quantity,
+          contact_lens_usage: rxRow.contact_lens_usage,
+          prescription_image_url: rxRow.prescription_image_url,
+          notes: rxRow.notes,
+        };
+      }
+    } else if (!rxPayload && body.prescriptionSnapshot && typeof body.prescriptionSnapshot === 'object') {
+      rxPayload = body.prescriptionSnapshot;
+    }
+    const finalHasPrescription = hasPrescription || Boolean(rxPayload);
+    const prescriptionStatus = finalHasPrescription ? 'pending_review' : 'not_required';
+
+    let orderIns;
+    try {
+      orderIns = await env.DB.prepare(
+        `INSERT INTO orders (
+           order_number, customer_id, customer_name, phone, email, country_code, shipping_zone_id,
+           address_json, prescription_id, prescription_json, prescription_consent, prescription_status,
+           subtotal_piastres, shipping_piastres, discount_piastres, tax_piastres, total_piastres,
+           currency, coupon_code, status, notes, idempotency_key
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'EGP', ?, 'pending', ?, ?)`
+      )
+        .bind(
+          orderNumber,
+          customerId,
+          customerName,
+          phone,
+          email,
+          countryCode,
+          shippingOption.zoneId,
+          JSON.stringify({ countryCode, city, address, postalCode: cleanText(body.postalCode, 20) }),
+          linkedPrescriptionId,
+          rxPayload ? JSON.stringify(rxPayload) : null,
+          finalHasPrescription ? 1 : 0,
+          prescriptionStatus,
+          subtotalPiastres,
+          shippingPiastres,
+          discountPiastres,
+          totalPiastres,
+          appliedCoupon,
+          notes,
+          idempotencyKey || null
+        )
+        .run();
+    } catch (err) {
+      if (!(err instanceof Error && /prescription_id/i.test(err.message))) throw err;
+      orderIns = await env.DB.prepare(
+        `INSERT INTO orders (
+           order_number, customer_id, customer_name, phone, email, country_code, shipping_zone_id,
+           address_json, prescription_json, prescription_consent, prescription_status,
+           subtotal_piastres, shipping_piastres, discount_piastres, tax_piastres, total_piastres,
+           currency, coupon_code, status, notes, idempotency_key
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'EGP', ?, 'pending', ?, ?)`
+      )
+        .bind(
+          orderNumber,
+          customerId,
+          customerName,
+          phone,
+          email,
+          countryCode,
+          shippingOption.zoneId,
+          JSON.stringify({ countryCode, city, address, postalCode: cleanText(body.postalCode, 20) }),
+          rxPayload ? JSON.stringify(rxPayload) : null,
+          finalHasPrescription ? 1 : 0,
+          prescriptionStatus,
+          subtotalPiastres,
+          shippingPiastres,
+          discountPiastres,
+          totalPiastres,
+          appliedCoupon,
+          notes,
+          idempotencyKey || null
+        )
+        .run();
+    }
     const orderId = Number(orderIns.meta?.last_row_id ?? 0);
     await createCloudflareDataAdapter(env).orders.recordOperation({
       idempotencyKey: idempotencyKey || `order:${orderNumber}`,
@@ -1597,6 +1678,8 @@ async function handleApi(
           walletReference: paymentInit.walletReference || '',
           paymentInstructions: paymentInit.instructionsNote,
           prescriptionStatus,
+          prescriptionId: linkedPrescriptionId,
+          prescription: rxPayload,
           items: resolvedItems,
           createdAt: new Date().toISOString(),
         },
@@ -1612,17 +1695,35 @@ async function handleApi(
     const orderNumber = decodeURIComponent(orderTrackMatch[1]).toUpperCase();
     const phoneParam = normalizePhone(cleanText(url.searchParams.get('phone'), 30));
 
-    const order = await env.DB.prepare(
-      `SELECT o.id, o.order_number, o.customer_name, o.phone, o.country_code, o.address_json,
-              o.prescription_status, o.subtotal_piastres, o.shipping_piastres, o.discount_piastres,
-              o.total_piastres, o.currency, o.coupon_code, o.status, o.created_at,
-              p.provider AS payment_method, p.payment_status, p.instructions_note, p.external_reference
-       FROM orders o
-       LEFT JOIN payments p ON p.order_id = o.id
-       WHERE o.order_number = ? LIMIT 1`
-    )
-      .bind(orderNumber)
-      .first<Record<string, unknown>>();
+    let order: Record<string, unknown> | null = null;
+    try {
+      order = await env.DB.prepare(
+        `SELECT o.id, o.order_number, o.customer_name, o.phone, o.country_code, o.address_json,
+                o.prescription_id, o.prescription_json,
+                o.prescription_status, o.subtotal_piastres, o.shipping_piastres, o.discount_piastres,
+                o.total_piastres, o.currency, o.coupon_code, o.status, o.created_at,
+                p.provider AS payment_method, p.payment_status, p.instructions_note, p.external_reference
+         FROM orders o
+         LEFT JOIN payments p ON p.order_id = o.id
+         WHERE o.order_number = ? LIMIT 1`
+      )
+        .bind(orderNumber)
+        .first<Record<string, unknown>>();
+    } catch (err) {
+      if (!(err instanceof Error && /prescription_id/i.test(err.message))) throw err;
+      order = await env.DB.prepare(
+        `SELECT o.id, o.order_number, o.customer_name, o.phone, o.country_code, o.address_json,
+                o.prescription_json,
+                o.prescription_status, o.subtotal_piastres, o.shipping_piastres, o.discount_piastres,
+                o.total_piastres, o.currency, o.coupon_code, o.status, o.created_at,
+                p.provider AS payment_method, p.payment_status, p.instructions_note, p.external_reference
+         FROM orders o
+         LEFT JOIN payments p ON p.order_id = o.id
+         WHERE o.order_number = ? LIMIT 1`
+      )
+        .bind(orderNumber)
+        .first<Record<string, unknown>>();
+    }
 
     if (!order) return errorResponse('Order not found.', 404, requestId, corsOrigin);
 
@@ -1662,6 +1763,8 @@ async function handleApi(
           walletReference: walletMeta.walletReference,
           paymentInstructions: order.instructions_note,
           prescriptionStatus: order.prescription_status,
+          prescriptionId: order.prescription_id ?? null,
+          prescription: order.prescription_json ? safeJsonParse(String(order.prescription_json), null) : null,
           address: safeJsonParse(String(order.address_json || '{}'), {}),
           items: itemsRes.results,
           createdAt: order.created_at,
@@ -1942,9 +2045,13 @@ async function handleApi(
     if (!checkRateLimit(`login:${ip}`, 8, 60_000)) {
       return errorResponse('Too many login attempts. Please wait a minute.', 429, requestId, corsOrigin);
     }
-    const body = await readJsonBody<{ identifier?: string; email?: string; username?: string; password?: string }>(
-      request
-    );
+    const body = await readJsonBody<{
+      identifier?: string;
+      email?: string;
+      username?: string;
+      password?: string;
+      totpCode?: string;
+    }>(request);
     if (!body) return errorResponse('Invalid JSON body.', 400, requestId, corsOrigin);
     const identifier = cleanText(body.username || body.identifier || body.email, 160).toLowerCase();
     const password = typeof body.password === 'string' ? body.password : '';
@@ -1970,6 +2077,39 @@ async function handleApi(
     // Generic error message so username existence is never leaked
     if (!user || !user.is_active || !(await verifyPassword(password, user.password_hash))) {
       return errorResponse('Invalid username or password.', 401, requestId, corsOrigin, 'INVALID_CREDENTIALS');
+    }
+
+    // Check optional Admin Staff 2FA (TOTP)
+    try {
+      const totpRow = await env.DB.prepare(
+        `SELECT secret, is_enabled, backup_codes FROM admin_totp WHERE user_id = ? AND is_enabled = 1 LIMIT 1`
+      )
+        .bind(user.id)
+        .first<{ secret: string; is_enabled: number; backup_codes: string | null }>();
+      if (totpRow && totpRow.is_enabled) {
+        const providedCode = cleanText(body.totpCode, 20);
+        if (!providedCode) {
+          const pendingToken = await signPending2faToken(user.id, getSessionSecret(env), 300);
+          return jsonResponse(
+            { ok: false, requires2FA: true, pendingToken },
+            200,
+            requestId,
+            corsOrigin
+          );
+        }
+        const totpOk = await verifyTotpCode(totpRow.secret, providedCode, 1, 30);
+        if (!totpOk) {
+          const backupRes = await verifyAndConsumeBackupCode(providedCode, totpRow.backup_codes);
+          if (!backupRes.valid) {
+            return errorResponse('Invalid authenticator code.', 401, requestId, corsOrigin, 'INVALID_TOTP');
+          }
+          await env.DB.prepare(`UPDATE admin_totp SET backup_codes = ? WHERE user_id = ?`)
+            .bind(backupRes.remainingJson, user.id)
+            .run();
+        }
+      }
+    } catch {
+      // Ignore if admin_totp table does not exist before migration 0017
     }
 
     const sess = await createServerSession(env, user.id, request);
@@ -2675,6 +2815,10 @@ async function handleApi(
       await env.DB.prepare(`UPDATE orders SET prescription_status = ?, updated_at = datetime('now') WHERE id = ?`)
         .bind(body.prescription_status, id)
         .run();
+    }
+    // Automatically promote customer to "trusted" after first paid payment or delivered order
+    if (body.status === 'delivered' || body.payment_status === 'paid') {
+      await markCustomerTrustedByOrder(env.DB, id);
     }
     await writeAuditLog(env.DB, auth, 'order.status_update', 'order', id, {
       status: body.status,
@@ -3778,6 +3922,10 @@ async function handleApi(
     await writeAuditLog(env.DB, auth, 'prescription.link_issued', 'prescription_upload', uploadId, {}, requestId);
     return jsonResponse({ url: `/api/v1/media/prescriptions/${uploadId}?token=${encodeURIComponent(token)}` }, 200, requestId, corsOrigin);
   }
+
+  // Multi-channel OTP, Telegram/WhatsApp webhooks, Prescriptions CRUD, Customer Trust & Admin 2FA (TOTP)
+  const rxResponse = await handlePrescriptionAndOtpRoutes(path, method, url, request, env, ctx, requestId, corsOrigin);
+  if (rxResponse) return rxResponse;
 
   // Enterprise Admin Routes: Analytics, Categories Edit/Delete, Variants, Images, Promotions, Customers, Newsletter, Integrations, Excel, Backup/Restore
   const enterpriseResponse = await handleEnterpriseRoutes(path, method, url, request, env, ctx, requestId, corsOrigin);

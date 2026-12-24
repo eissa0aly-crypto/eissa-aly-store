@@ -12,6 +12,7 @@ import { CatalogPage } from './pages/CatalogPage';
 import { HomePage } from './pages/HomePage';
 import { NotFoundPage, StaticPolicyPage, WishlistPage } from './pages/InfoAndUtilityPages';
 import { ProductDetailPage } from './pages/ProductDetailPage';
+import { PrescriptionsPage } from './pages/PrescriptionsPage';
 import { DynamicPage } from './components/DynamicPage';
 import { api } from './services/api';
 import { applyTheme, getStoredTheme, saveThemeLocal } from './theme/themeEngine';
@@ -127,6 +128,7 @@ function RouterView() {
     return <ProductDetailPage idOrSlug={decodeURIComponent(cleanPath.slice('/product/'.length))} />;
   }
   if (cleanPath === '/wishlist') return <WishlistPage />;
+  if (cleanPath === '/account/prescriptions') return <PrescriptionsPage />;
   if (cleanPath === '/cart') return <CartPage />;
   if (cleanPath === '/checkout') return <CheckoutPage />;
   if (cleanPath.startsWith('/order/')) {

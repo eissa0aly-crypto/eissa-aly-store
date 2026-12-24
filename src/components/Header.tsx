@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Heart, Menu, Search, ShoppingBag, User, X } from 'lucide-react';
+import { Glasses, Heart, Menu, Search, ShoppingBag, User, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { api } from '../services/api';
 import type { Product } from '../types/store';
@@ -192,6 +192,16 @@ export function Header() {
 
               <button
                 type="button"
+                onClick={() => navigate('/account/prescriptions')}
+                aria-label={locale === 'ar' ? 'وصفاتي الطبية' : 'My Prescriptions'}
+                title={locale === 'ar' ? 'وصفاتي الطبية' : 'My Prescriptions'}
+                className="relative hidden h-10 w-10 items-center justify-center rounded-full text-[var(--color-text)] transition-colors hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-primary)] sm:flex"
+              >
+                <Glasses className="h-[18px] w-[18px] stroke-[1.75]" />
+              </button>
+
+              <button
+                type="button"
                 onClick={() => navigate('/admin')}
                 aria-label={t.nav.admin}
                 className="hidden h-10 w-10 items-center justify-center rounded-full text-[var(--color-text)] transition-colors hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-primary)] sm:flex"
@@ -237,6 +247,7 @@ export function Header() {
                 { label: t.nav.home, href: '/' },
                 { label: locale === 'ar' ? 'تشكيلة عيسي علي' : 'Eissa Aly Collection', href: '/brands/eissa-aly' },
                 ...navItems,
+                { label: locale === 'ar' ? 'وصفاتي الطبية' : 'My Prescriptions', href: '/account/prescriptions' },
                 { label: t.nav.wishlist, href: '/wishlist' },
                 { label: t.nav.admin, href: '/admin' },
               ].map((item) => (
